@@ -2005,7 +2005,14 @@
   #{"vm.Value" "string" "int" "int64" "bool" "float64" "*vm.TypedArray"})
 
 (defn- supported-coercion-type? [t]
-  (contains? coercion-supported-types t))
+  (or (contains? coercion-supported-types t)
+      ;; *T deftype pointer: coerce-arg-to-type coerces these via a sound
+      ;; pointer type-assert (the dtype is proven upstream by the native
+      ;; constructor / devirtualized calls), or passes them through when the
+      ;; source already has the type. So a *T param/result is direct-callable —
+      ;; without this the gate rejects the fn before coercion runs and the call
+      ;; falls back to the trampoline (defeating a native deftype-instance ABI).
+      (and (string? t) (pos? (count t)) (= \* (nth t 0)))))
 
   ;; Per-NS accumulator (an atom) of native-module Go import paths actually used.
   ;; nil at top level disables tracking. Bound by pipeline.lg's lower-ns-to-go.
