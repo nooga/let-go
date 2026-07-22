@@ -1,0 +1,43 @@
+;; A plain fn that takes a deftype instance and reads its field: the default
+;; compiler accepts the bare (. obj field) form, and the Go lowering types the
+;; param as the deftype's pointer, reads the field with a struct selector, and
+;; calls the fn directly.
+(ns test.deftype-field-param-test
+  (:require
+   [clojure.string :as str]
+   [ir.passes.pipeline]
+   [test :refer :all]))
+
+(deftype Pt3 [px py])
+
+(defn get-px [p] (. p px))
+
+(deftest bare-field-read-compiles
+  (testing "(. obj field) with a bare field symbol reads the field"
+    (is (= 1 (get-px (->Pt3 1 2))))
+    (is (= 2 (. (->Pt3 1 2) py)))))
+
+(def ^:private forms
+  '[(deftype Pt3 [px py])
+    (defn get-px [p] (. p px))
+    (defn mk [] (get-px (->Pt3 1 2)))])
+
+(deftest deftype-param-lowers-natively
+  (let [src (ir.passes.pipeline/lower-ns-to-go "dfp" 'test.deftype-field-param-test forms)]
+    (testing "a param used only as a field-read receiver is the deftype's pointer"
+      (is (str/includes? src "func GetPx(ec *vm.ExecContext, arg0 *Pt3)")))
+    (testing "the field read is a struct selector, not boxed dispatch"
+      (is (str/includes? src "arg0.px"))
+      (is (not (str/includes? src "\"clojure.core\", \".\""))))
+    (testing "a caller passing a constructed instance calls the fn directly"
+      (is (re-find #"= GetPx\(ec, " src)))))
+
+(deftest field-read-on-unknown-receiver-falls-back
+  (testing "a field two deftypes share leaves the param untyped, so the fn falls back instead of selecting a field on a vm.Value"
+    (let [src (ir.passes.pipeline/lower-ns-to-go
+                "dfp" 'test.deftype-field-param-test
+                '[(deftype Pt3 [px py])
+                  (deftype Pq [px])
+                  (defn get-px [p] (. p px))])]
+      (is (not (str/includes? src "arg0.px")))
+      (is (not (str/includes? src "func GetPx("))))))
