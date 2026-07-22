@@ -24,13 +24,31 @@
   #{:add :sub :mul :inc :dec
     :lt :lte :gt :gte})
 
-(defn- constraint-from-user [user-op]
-  "Type constraint a user op imposes on its operands.
-   :eq accepts any operand types, so returns :unknown.
+;; field-name-string -> deftype-name-symbol, for fields that UNIQUELY identify a
+;; deftype in the namespace being lowered. Bound by the pipeline around the
+;; lowering of a ns whose own deftypes are known. A param used as the object of
+;; a field read (. obj field) is thereby constrained to [:dtype T] — so a value
+;; threaded purely as a struct receiver (never arithmetic) still types natively,
+;; and its field reads lower to direct Go selectors instead of a boxed dispatch.
+;; nil (default) disables the constraint at zero cost.
+(def ^:dynamic *deftype-field-owners* nil)
+
+(defn- constraint-from-user [user-nid f nid]
+  "Type constraint the user inst `user-nid` imposes on operand `nid`.
    Returns :unknown for ops that don't constrain."
-  (cond
-    (contains? int-constraint-ops user-op) :int
-    :else                                  :unknown))
+  (let [user-op (ir/op user-nid f)]
+    (cond
+      (contains? int-constraint-ops user-op) :int
+      ;; (. obj field): obj is refs[0]. Constrain it to the deftype that owns
+      ;; `field` (when that field names exactly one deftype). Only the object
+      ;; position is constrained — a field VALUE used elsewhere is unaffected.
+      (and (= :dot user-op) *deftype-field-owners*)
+      (let [refs (ir/refs user-nid f)]
+        (if (and (seq refs) (= nid (first refs)))
+          (let [owner (get *deftype-field-owners* (name (ir/aux user-nid f)))]
+            (if owner [:dtype owner] :unknown))
+          :unknown))
+      :else :unknown)))
 
 ;; Numeric lattice types a ^double/^long hint validly stands in for: a hint
 ;; declares the param numeric, and these agree with that. Const-tagged numerics
@@ -92,7 +110,7 @@
                               (recur (rest remaining)))
                             false))
               joined' (if uses-nid?
-                        (join-types joined (constraint-from-user (ir/op user-nid f)))
+                        (join-types joined (constraint-from-user user-nid f nid))
                         joined)]
           (recur (inc user-nid) joined'))
         joined))))
