@@ -553,22 +553,28 @@ ir-stress: build
 # literals, multimethods). LG_SOURCE_PATHS lists the repo's compat shim FIRST so
 # its portability.lg shadows the suite's own portability.cljc. Fixtures are the
 # macro-generated test fns (deftest bodies), enumerated by the pipeline's
-# canonical lowerable-fn-forms. Env overridable like ir-stress.
+# canonical lowerable-fn-forms. Env overridable like ir-stress. The suite's
+# own core_test/portability.cljc is not a fixture: the shim shadows it, and its
+# :default branches name JVM classes (clojure.lang.LazySeq) let-go never loads.
 JANK_SUITE_DIR := test/clojure-test-suite/test/clojure
 jank-stress: build
 	LG_SOURCE_PATHS="test/compat:test/clojure-test-suite/test" \
+	  LG_STRESS_STRICT_STRUCTURED=1 \
 	  LG_STRESS_PASSES=$${LG_STRESS_PASSES:-1} \
 	  LG_STRESS_TIMEOUT_MS=$${LG_STRESS_TIMEOUT_MS:-15000} \
 	  LG_STRESS_LOG=$${LG_STRESS_LOG:-/tmp/jank-lowering.log} \
 	  $(LG) scripts/ir-stress.lg lower-go $(JANK_SUITE_DIR) \
-	    $$(cd $(JANK_SUITE_DIR) && ls core_test/*.cljc string_test/*.cljc)
+	    $$(cd $(JANK_SUITE_DIR) && ls core_test/*.cljc string_test/*.cljc | grep -vx 'core_test/portability.cljc')
 
 # ITER-0021 lowering-coverage ratchet gate. Runs the ir-stress corpus and fails
 # (exit 1) if native-lowering failures grew vs docs/perf/ir-stress-baseline.edn —
 # a form newly failing to lower (whole-function fallback to bytecode). Reuses the
-# ir-stress fallback census; the ratchet only tightens. Automates BE-2.
+# ir-stress fallback census; the ratchet only tightens. Automates BE-2. Runs
+# with LG_STRESS_STRICT_STRUCTURED=1, so a fn that would lower only through the
+# goto+label emitter (structurize could not recover its loops) also fails.
 ir-stress-gate: build
 	LG_STRESS_PASSES=1 \
+	  LG_STRESS_STRICT_STRUCTURED=1 \
 	  LG_STRESS_TIMEOUT_MS=$${LG_STRESS_TIMEOUT_MS:-15000} \
 	  LG_STRESS_BASELINE=docs/perf/ir-stress-baseline.edn \
 	  $(LG) scripts/ir-stress.lg corpus scripts/ir-stress-corpus.edn
@@ -608,6 +614,7 @@ ir-stress-bytecode-rebaseline: build
 # review the diff, and commit it with the change that caused it.
 ir-stress-rebaseline: build
 	LG_STRESS_PASSES=1 \
+	  LG_STRESS_STRICT_STRUCTURED=1 \
 	  LG_STRESS_TIMEOUT_MS=$${LG_STRESS_TIMEOUT_MS:-15000} \
 	  LG_STRESS_BASELINE=docs/perf/ir-stress-baseline.edn \
 	  LG_STRESS_REBASELINE=1 \
