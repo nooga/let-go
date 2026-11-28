@@ -24,19 +24,13 @@
 
 (ns ir.passes.cleanup
   (:require
-   [ir.data :refer [block-insts block-params block-term blocks drop-block-params! op remove-inst!]]
+   [ir.data :refer [block-insts block-params blocks drop-block-params! op param-idxs-where remove-inst!]]
    [ir.passes.dce :refer [dce]]))
-
-(defn- dead-param-idxs [f bid]
-  "Positions of block bid's params whose defining inst is a tombstone (:invalid)."
-  (let [ps (block-params bid f)]
-    (vec (filter (fn [i] (= :invalid (op (nth ps i) f)))
-                 (range (count ps))))))
 
 (defn compact-dead-params [f]
   "Drop every :invalid (DCE-tombstoned) block-param and realign its in-edge args."
   (doseq [bid (blocks f)]
-    (drop-block-params! f bid (dead-param-idxs f bid)))
+    (drop-block-params! f bid (param-idxs-where f bid (fn [p] (= :invalid (op p f))))))
   f)
 
 (defn strip-pops [f]
