@@ -37,7 +37,7 @@ func TestIRStressCorpusListsEveryTrackedLgFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	listed := map[string]bool{}
-	for _, m := range regexp.MustCompile(`"([^"]+\.lg)"`).FindAllStringSubmatch(string(edn), -1) {
+	for _, m := range regexp.MustCompile(`"([^"]+\.lg)"`).FindAllStringSubmatch(stripEDNComments(string(edn)), -1) {
 		listed[m[1]] = true
 	}
 
@@ -55,6 +55,57 @@ func TestIRStressCorpusListsEveryTrackedLgFile(t *testing.T) {
 	for p := range listed {
 		if !tracked[p] {
 			t.Errorf("%s is in scripts/ir-stress-corpus.edn but not a tracked file", p)
+		}
+	}
+}
+
+// stripEDNComments drops `;` line comments outside strings, so a commented-out
+// corpus entry is not counted as listed.
+func stripEDNComments(s string) string {
+	var b strings.Builder
+	inString, escaped, inComment := false, false, false
+	for _, r := range s {
+		switch {
+		case inComment:
+			if r == '\n' {
+				inComment = false
+				b.WriteRune(r)
+			}
+		case inString:
+			b.WriteRune(r)
+			if escaped {
+				escaped = false
+			} else if r == '\\' {
+				escaped = true
+			} else if r == '"' {
+				inString = false
+			}
+		case r == ';':
+			inComment = true
+		default:
+			if r == '"' {
+				inString = true
+			}
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func TestStripEDNComments(t *testing.T) {
+	in := "{:stress [\"a.lg\"\n ;; \"b.lg\"\n \"c.lg\" ; \"d.lg\"\n]\n :exclude {\"e.lg\" \"why; not \\\"f.lg\\\"\"}}"
+	got := map[string]bool{}
+	for _, m := range regexp.MustCompile(`"([^"]+\.lg)"`).FindAllStringSubmatch(stripEDNComments(in), -1) {
+		got[m[1]] = true
+	}
+	for _, p := range []string{"a.lg", "c.lg", "e.lg"} {
+		if !got[p] {
+			t.Errorf("%s should be listed", p)
+		}
+	}
+	for _, p := range []string{"b.lg", "d.lg"} {
+		if got[p] {
+			t.Errorf("%s is commented out and should not be listed", p)
 		}
 	}
 }

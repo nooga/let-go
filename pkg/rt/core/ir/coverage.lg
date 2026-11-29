@@ -144,23 +144,27 @@
 
    Success shapes on the Go path:
      - a {:status :lowered} status map (single arity);
-     - a {:kind :multi-fn-template} whose every entry lowered — multi-arity
-       entries and lambda-lifted ones (via entryize) both carry :fn.
+     - a template entry carrying :fn — multi-arity entries and lambda-lifted
+       ones (via entryize) both do.
    Failure channels:
      - a String — compile-form's error channel;
      - a {:status :fallback} map — classify its :reason;
-     - a template with any entry lacking :fn — :multi-arity-partial-fallback;
-     - ANYTHING ELSE (an unknown map, nil, a non-map value) — classified LOUD."
+     - ANYTHING ELSE (an unknown map, nil, a non-map value) — classified LOUD.
+
+   A {:kind :multi-fn-template} is scored per entry: the result is a vector
+   with one classification per arity, so a fn with one arity falling back
+   counts its lowered arities as passes and the other under its own bucket.
+   The template branch comes first: public compile-form marks every template
+   :status :lowered, which must not read as all arities lowering."
   (cond
+    (and (map? result) (= :multi-fn-template (:kind result)))
+    (mapv (fn [e] (if (some? (:fn e)) :ok (classify-lower-go-result e)))
+          (:fns result))
     (string? result)
     (classify-error result)
     (and (map? result) (= :lowered (:status result)))
     :ok
     (and (map? result) (= :fallback (:status result)))
     (classify-error (or (:reason result) "no-reason"))
-    (and (map? result) (= :multi-fn-template (:kind result)))
-    (if (every? (fn [e] (some? (:fn e))) (:fns result))
-      :ok
-      :multi-arity-partial-fallback)
     :else
     (classify-error (str ":census/unexpected-result-shape " (pr-str result)))))
