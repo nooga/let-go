@@ -162,6 +162,11 @@
   (testing "nth on a map entry still works"
     (is (= :a (nth (first {:a 1}) 0))))
 
+  (testing "sequential destructuring of a map or set throws, as it lowers to nth"
+    (is (thrown? Exception (let [[a b] #{1 2}] a)))
+    (is (thrown? Exception ((fn [[k v]] k) {:a 1})))
+    (is (= :a (let [[k v] (first {:a 1})] k))))
+
   (testing "nth on string"
     (is (= \e (nth "hello" 1)))))
 
