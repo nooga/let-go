@@ -391,7 +391,9 @@
 (def ^:private ir-effectful-ops
   ;; Ops that can change a var's root between a load and a later use. Pure
   ;; arith/const/closure/load ops cannot, so re-emit stays sound across them.
-  #{:call :tail-call :set-var :def})
+  ;; :try runs its body and handler closures, and :dot can call back into
+  ;; let-go, so either can rebind a var.
+  #{:call :tail-call :set-var :def :try :dot})
 
 (defn- block-index-map [insts]
   "nid -> position within a block's inst vector."
@@ -406,22 +408,14 @@
       (contains? ir-effectful-ops (ir/op (nth insts j) f)) true
       :else (recur (inc j)))))
 
-(defn- callee-only-use? [f nid uid]
-  "True when nid is used by uid ONLY as the callee (ref 0) of a call. Such a
-   load re-resolves at call time rather than being snapshotted as a value, so it
-   is outside the value-load semantics this crossing check guards."
-  (and (contains? #{:call :tail-call} (ir/op uid f))
-       (let [refs (ir/refs uid f)]
-         (and (pos? (count refs))
-              (= nid (first refs))
-              (not (some (fn [r] (= r nid)) (rest refs)))))))
-
 (defn- load-var-crosses-effect? [l nid]
   "True when a :load-var is live across an effectful op and must therefore be
    materialized once rather than re-emitted. Conservative: any cross-block use
    forces materialize (the effect could sit on the intervening path); a
    same-block use forces it only when an effectful inst lies strictly between
-   the def and the use."
+   the def and the use. A callee use is no exception: the default compiler
+   loads the callee before evaluating the args, so a load re-emitted at a
+   call after an effect reads a var the effect may have redefined."
   (let [f (f-of l)]
     (and (= :load-var (ir/op nid f))
          (let [dblk  (ir/block-of nid f)
@@ -436,8 +430,7 @@
                (ir/uses-for-each
                  us
                  (fn [uid]
-                   (when (and (not @crosses)
-                              (not (callee-only-use? f nid uid)))
+                   (when (not @crosses)
                      (if (not= (ir/block-of uid f) dblk)
                        (reset! crosses true)
                        (let [ui (get idx uid)]

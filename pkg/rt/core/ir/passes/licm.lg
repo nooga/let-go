@@ -115,6 +115,11 @@
                                 (loop-set (ir/block-of nid f))
                                 (not= :block-arg op)
                                 (or (and (pure-op? op)
+                                         ;; the loop may run zero times, or
+                                         ;; reach this Inst on only some
+                                         ;; paths: hoisting one that can raise
+                                         ;; would raise where the source did not
+                                         (not (purity/may-trap? f nid))
                                          (every? (fn [r]
                                                    (or (invariant r)
                                                        (not (loop-set (ir/block-of r f)))))

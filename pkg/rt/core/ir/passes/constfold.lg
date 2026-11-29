@@ -18,7 +18,8 @@
 (ns ir.passes.constfold
   (:require
    [ir.data]
-   [ir.passes :refer [defpass]]))
+   [ir.passes :refer [defpass]]
+   [ir.passes.purity :as purity]))
 
 ;; --- op tables --------------------------------------------------------
 
@@ -114,10 +115,26 @@
                         :aux ((unary-fn op) (const-val (nth refs 0) f))}}
         (catch _ nil)))))
 
+;; A bit op rejects a float as well as a non-number.
+(def ^:private bit-ops
+  #{:bit-and :bit-or :bit-xor :bit-and-not
+    :bit-shift-left :bit-shift-right :unsigned-bit-shift-right})
+
+(defn- proven-int? [f nid]
+  (let [op (ir/op nid f)]
+    (or (and (= op :const) (int? (ir/aux nid f)))
+        (contains? bit-ops op))))
+
 (defn- try-identity [nid f]
-  "Strategy 2: algebraic identities — (+ x 0), (* x 1), (- x 0)."
+  "Strategy 2: algebraic identities — (+ x 0), (* x 1), (- x 0). Each holds
+   only for a number x: (+ nil 0) throws where nil does not, so both operands
+   must be proven numbers."
   (let [op (ir/op nid f) refs (ir/refs nid f)]
-    (when (= 2 (count refs))
+    (when (and (= 2 (count refs))
+               (every? (fn [r] (if (contains? bit-ops op)
+                                 (proven-int? f r)
+                                 (purity/proven-number? f r)))
+                       refs))
       (let [r0 (nth refs 0) r1 (nth refs 1)
             v0 (const-val r0 f) v1 (const-val r1 f)
             zero? (fn [v] (and (number? v) (= 0 v)))

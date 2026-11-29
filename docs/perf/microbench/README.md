@@ -61,3 +61,36 @@ loop, which is not the bottleneck.
    inlining.
 
 A win shows up as `lg-aot` time on `compute-bound.lg` dropping below `lg-bc`.
+
+# `*ir-compile*` on user code (`ir-compile.lg`)
+
+`ir-compile.lg` asks whether the bytecode IR path pays for itself: each kernel
+is a defn compiled by the default compiler and with `*ir-compile*`, and the
+script prints compile time and per-call time both ways, plus the number of calls
+after which the IR's run-time saving repays its extra compile time. It refuses
+to time a kernel whose two compilations disagree.
+
+```sh
+go run ./cmd/bench-baton bench --owner me -- build/lg docs/perf/microbench/ir-compile.lg
+```
+
+## Baseline (2026-11-28, Apple M-series, AC power, bench lane)
+
+Medians of interleaved runs, µs per call. "Before" is the IR path that
+dropped type errors (DCE removed unused arithmetic, LICM hoisted guarded or
+zero-trip arithmetic); "after" keeps an op that may raise in place.
+
+| Kernel | default | IR before | IR after |
+|---|---|---|---|
+| `sum-squares` (tight loop) | ~550 | ~588 | ~578 |
+| `invariant-scale` (hoistable `(+ a b)`) | ~630 | ~604 | ~694 |
+| `dead-arith` (unused `(* a 7)`) | ~517 | ~424 | ~581 |
+| `seq-closures` | ~1650 | ~1666 | ~1652 |
+| `try-branches` | ~1295 | ~1679 | ~1686 |
+
+Compile: ~25 µs per defn by default, 3–5.8 ms with `*ir-compile*`.
+
+**Finding:** the IR path does not pay for itself on these kernels. Its loop
+code runs about 6% slower than the default compiler's, and `try` regions,
+built as closures, about 30% slower. Its only wins came from the unsound DCE
+and LICM rewrites, and with those removed no kernel breaks even.
