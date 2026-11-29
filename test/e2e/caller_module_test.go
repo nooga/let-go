@@ -417,17 +417,33 @@ func init() {
 		}
 	})
 
-	// lg compile -w lowers the program into the module's generated directory
-	// and links it into the page through the entry frame. Only app.lg is
-	// named; with -whole-program, libx.core is found through app's require
-	// because its file is under the program's directory, and the build says so.
+	// Each wasm build here costs about ten seconds of a CI lane with a fixed
+	// timeout, so one build carries the checks that need a page, and the rest
+	// stop before the wasm build.
 	webArgs := func(outDir, mod string, extra ...string) []string {
 		return append([]string{"compile", "-w", outDir, "-w-shell", "none", "-w-wasm", "external", "-module", mod}, extra...)
 	}
-	t.Run("lg compile -w -whole-program lowers the whole program into the bundle", func(t *testing.T) {
+
+	// lg compile -w -whole-program lowers the named file and, through its
+	// require, libx.core, and links them into the page through the entry
+	// frame. The fixture tells lowered code from the VM: lowered functions call
+	// each other directly, so a lowered ask does not see with-redefs on who and
+	// prints "go"; on the VM it prints "vm". Plain lg on the same file is the
+	// control.
+	t.Run("lg compile -w -whole-program runs the lowered program in the page", func(t *testing.T) {
 		mod := newModule(t, true)
+		src := filepath.Join(fix, "redef.lg")
+		writeFile(t, src, `(ns redef (:require [libx.core :as lib]))
+(defn who [] "go")
+(defn ask [] (who))
+(defn -main [] (println (with-redefs [who (fn [] "vm")] (ask)) (lib/helper 1)))
+(when-not *compiling-aot* (-main))
+`)
+		if out, err := runCmd(ctx, t, bin, fix, []string{src}, env...); err != nil || out != "vm 42\n" {
+			t.Fatalf("lg %s on the VM: err=%v out=%q, want %q", src, err, out, "vm 42\n")
+		}
 		outDir := filepath.Join(t.TempDir(), "web")
-		out, err := runCmd(ctx, t, bin, fix, webArgs(outDir, mod, "-whole-program", app), env...)
+		out, err := runCmd(ctx, t, bin, fix, webArgs(outDir, mod, "-whole-program", src), env...)
 		if err != nil {
 			t.Fatalf("lg compile -w: %v\n%s", err, out)
 		}
@@ -439,7 +455,7 @@ func init() {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, pkg := range []string{`"example.com/host/lgprogram/app"`, `"example.com/host/lgprogram/libx/core"`} {
+		for _, pkg := range []string{`"example.com/host/lgprogram/redef"`, `"example.com/host/lgprogram/libx/core"`} {
 			if !bytes.Contains(imports, []byte(pkg)) {
 				t.Errorf("lowered_imports.go does not import %s:\n%s", pkg, imports)
 			}
@@ -448,22 +464,24 @@ func init() {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !bytes.Contains(mainGo, []byte(`rt.InvokeProgramEntry(vm.NewExecContext(), "app", "-main", `)) {
-			t.Errorf("main.go has no entry frame for app/-main:\n%s", mainGo)
+		if !bytes.Contains(mainGo, []byte(`rt.InvokeProgramEntry(vm.NewExecContext(), "redef", "-main", `)) {
+			t.Errorf("main.go has no entry frame for redef/-main:\n%s", mainGo)
 		}
-		if wout, werr, err := runWasm(t, outDir); err != nil || wout != "42\n" {
-			t.Fatalf("wasm: err=%v stdout=%q, want %q; stderr=%q", err, wout, "42\n", werr)
+		if wout, werr, err := runWasm(t, outDir); err != nil || wout != "go 42\n" {
+			t.Fatalf("wasm: err=%v stdout=%q, want %q; stderr=%q", err, wout, "go 42\n", werr)
 		}
 	})
 
-	// As for a native build, only the named file lowers by default: libx.core
-	// stays on the VM, and the program still runs.
-	t.Run("lg compile -w lowers only the named file by default", func(t *testing.T) {
+	// As for a native build, only the named file lowers by default. gogen_ir
+	// is the other way of linking lowered code into a bundle, so the lg -w
+	// that lg compile -w runs refuses it and the build fails, but only after
+	// the lowering has written the program: that shows what a default build
+	// lowers without a wasm build.
+	t.Run("lg compile -w lowers only the named file by default, and refuses gogen_ir", func(t *testing.T) {
 		mod := newModule(t, true)
-		outDir := filepath.Join(t.TempDir(), "web")
-		out, err := runCmd(ctx, t, bin, fix, webArgs(outDir, mod, app), env...)
-		if err != nil {
-			t.Fatalf("lg compile -w: %v\n%s", err, out)
+		out, err := runCmd(ctx, t, bin, fix, webArgs(t.TempDir(), mod, app), append(env, "LG_WASM_BUILD_TAGS=gogen_ir")...)
+		if err == nil || !strings.Contains(out, "does not combine with LG_WASM_BUILD_TAGS=gogen_ir") {
+			t.Errorf("err=%v, want a failed build naming gogen_ir:\n%s", err, out)
 		}
 		if strings.Contains(out, "also lowering") {
 			t.Errorf("a default build lowered a required namespace:\n%s", out)
@@ -474,42 +492,6 @@ func init() {
 		}
 		if !bytes.Contains(imports, []byte(`"example.com/host/lgprogram/app"`)) || bytes.Contains(imports, []byte("libx")) {
 			t.Errorf("lowered_imports.go should import app and not libx.core:\n%s", imports)
-		}
-		if wout, werr, err := runWasm(t, outDir); err != nil || wout != "42\n" {
-			t.Fatalf("wasm: err=%v stdout=%q, want %q; stderr=%q", err, wout, "42\n", werr)
-		}
-	})
-
-	// The 42 above prints whether the lowered code or the VM ran. Here they
-	// differ: lowered functions call each other directly, so a lowered ask
-	// does not see with-redefs on who and prints "go"; on the VM it prints
-	// "vm". Plain lg -w is the control.
-	t.Run("lg compile -w runs the lowered code, not the VM", func(t *testing.T) {
-		mod := newModule(t, true)
-		src := filepath.Join(fix, "redef.lg")
-		writeFile(t, src, `(ns redef)
-(defn who [] "go")
-(defn ask [] (who))
-(defn -main [] (println (with-redefs [who (fn [] "vm")] (ask))))
-(when-not *compiling-aot* (-main))
-`)
-		for _, c := range []struct {
-			args func(outDir string) []string
-			want string
-		}{
-			{func(outDir string) []string {
-				return []string{"-w", outDir, "-w-shell", "none", "-w-wasm", "external", "-w-module", mod, src}
-			}, "vm\n"},
-			{func(outDir string) []string { return webArgs(outDir, mod, src) }, "go\n"},
-		} {
-			outDir := filepath.Join(t.TempDir(), "web")
-			args := c.args(outDir)
-			if out, err := runCmd(ctx, t, bin, fix, args, env...); err != nil {
-				t.Fatalf("lg %v: %v\n%s", args, err, out)
-			}
-			if wout, werr, err := runWasm(t, outDir); err != nil || wout != c.want {
-				t.Errorf("lg %v: err=%v stdout=%q, want %q; stderr=%q", args, err, wout, c.want, werr)
-			}
 		}
 	})
 
@@ -532,16 +514,6 @@ func init() {
 			if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 2 || !strings.Contains(string(out), c.want) {
 				t.Errorf("lg %v: err=%v out=%q, want exit 2 and %q", c.args, err, out, c.want)
 			}
-		}
-	})
-
-	// gogen_ir is the other way of linking lowered code into a bundle; the
-	// lg -w that lg compile -w runs refuses it, and the build fails.
-	t.Run("lg compile -w refuses LG_WASM_BUILD_TAGS=gogen_ir", func(t *testing.T) {
-		mod := newModule(t, true)
-		out, err := runCmd(ctx, t, bin, fix, webArgs(t.TempDir(), mod, app), append(env, "LG_WASM_BUILD_TAGS=gogen_ir")...)
-		if err == nil || !strings.Contains(out, "does not combine with LG_WASM_BUILD_TAGS=gogen_ir") {
-			t.Errorf("err=%v, want a failed build naming gogen_ir:\n%s", err, out)
 		}
 	})
 
