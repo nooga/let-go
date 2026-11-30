@@ -56,13 +56,18 @@
         (is (not (clojure.string/includes? src "InvokeValue")))))))
 
 (deftest lowers-member-access-to-field-selector
-  (testing "(. obj field) lowers to a native Go struct field selector"
-    (binding [ir.passes.pipeline/*target* :go]
+  (testing "(. obj field) on a deftype receiver lowers to a native Go struct field selector"
+    (binding [ir.passes.pipeline/*target* :go
+              ir.passes.infer-arg-types/*deftype-field-owners* {"side" 'Square}]
       (let [result (ir.passes.pipeline/compile-form '(defn -dot-probe [x] (. x side)))
             src (g/render (:decl result))]
         (is (= :lowered (:status result)))
         ;; param x is renamed (arg0) by lowering; assert the field selector itself.
-        (is (clojure.string/includes? src ".side"))))))
+        (is (clojure.string/includes? src ".side")))))
+  (testing "(. obj field) on an untyped receiver selects no field on a vm.Value"
+    (binding [ir.passes.pipeline/*target* :go]
+      (let [result (ir.passes.pipeline/compile-form '(defn -dot-probe [x] (. x side)))]
+        (is (not= :lowered (:status result)))))))
 
 (deftest lowers-deftype-method-to-receiver-method
   (testing "deftype method lowers to a native Go receiver method with field access"

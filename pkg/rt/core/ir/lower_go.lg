@@ -1541,10 +1541,21 @@
           :bit-not (gogen/unary "^" lhs))))))
 
 (defn- lower-dot-rhs [f closed-exprs nid refs]
+  ;; A Go struct selector is valid only on a known deftype pointer. On any
+  ;; other receiver (a vm.Value) there is no field to select, so return nil
+  ;; and let the fn fall back. A param's type resolves as params-for resolves
+  ;; it: its inferred type, else the fn's :arg-types (a method's receiver).
   (let [obj-id   (nth refs 0)
-        field    (ir/aux nid f)]
-    (when-let [obj-expr (value-expr f closed-exprs obj-id)]
-      (gogen/field-sel obj-expr (go-name (name field))))))
+        field    (ir/aux nid f)
+        obj-t    (let [t (ir/type-of obj-id f)]
+                   (if (and (= :unknown t) (= :load-arg (ir/op obj-id f)))
+                     (let [arg-types (or (ir/fn-arg-types f) [])
+                           i         (ir/aux obj-id f)]
+                       (if (and (int? i) (< i (count arg-types))) (nth arg-types i) t))
+                     t))]
+    (when (dtype-go-type-spec obj-t)
+      (when-let [obj-expr (value-expr f closed-exprs obj-id)]
+        (gogen/field-sel obj-expr (go-name (name field)))))))
 
 (defn- inst-rhs [f closed-exprs nid]
   (let [op   (ir/op nid f)
