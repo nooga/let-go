@@ -480,6 +480,7 @@ func RemoveNS(name string) {
 	delete(nsRegistry, canonical)
 	delete(nsNeedsLoad, canonical)
 	delete(bundleTable, canonical)
+	delete(nsReferredOnly, canonical)
 	nsMu.Unlock()
 }
 
@@ -555,6 +556,7 @@ func RegisterNS(namespace *vm.Namespace) *vm.Namespace {
 
 	nsMu.Lock()
 	nsRegistry[resolveNSAlias(namespace.Name())] = namespace
+	delete(nsReferredOnly, resolveNSAlias(namespace.Name()))
 	nsMu.Unlock()
 
 	return namespace
@@ -631,6 +633,38 @@ func DefNSBare(name string) *vm.Namespace {
 
 	return ns
 }
+
+// nsReferredOnly holds the namespaces decoded code created only by referring
+// to them: registered so their vars have a home, but never run. load-bundle
+// counts them as not loaded, so a later bundle that holds one still runs it.
+// An in-ns, a loader, or an explicit registration defines the namespace and
+// drops it from the set. Guarded by nsMu.
+var nsReferredOnly = map[string]bool{}
+
+// defNSReferred is DefNSBare for a namespace decoded code refers to: one it
+// creates is recorded as referred only.
+func defNSReferred(name string) *vm.Namespace {
+	name = resolveNSAlias(name)
+	nsMu.RLock()
+	e := nsRegistry[name]
+	nsMu.RUnlock()
+	if e != nil {
+		return e
+	}
+	ns := DefNSBare(name)
+	nsMu.Lock()
+	nsReferredOnly[name] = true
+	nsMu.Unlock()
+	return ns
+}
+
+// markNSDefined records that something ran name's definition.
+func markNSDefined(name string) {
+	nsMu.Lock()
+	delete(nsReferredOnly, resolveNSAlias(name))
+	nsMu.Unlock()
+}
+
 func LookupOrRegisterNS(name string) *vm.Namespace {
 	nsMu.RLock()
 	e := nsRegistry[name]
@@ -686,6 +720,7 @@ func LookupOrRegisterNS(name string) *vm.Namespace {
 		if loadedNS != nil {
 			nsMu.Lock()
 			nsRegistry[name] = loadedNS
+			delete(nsReferredOnly, name)
 			nsMu.Unlock()
 			// The load re-ran the namespace's bootstrap Lisp defs, which
 			// overwrite any generated native adapters Def'd at init
@@ -2582,6 +2617,7 @@ func installLangNS() {
 			return vm.NIL, fmt.Errorf("in-ns expected Symbol")
 		}
 		nns := LookupOrRegisterNSNoLoad(string(sym.(vm.Symbol)))
+		markNSDefined(nns.Name())
 		// Switch the current namespace thread-locally when *ns* is dynamically
 		// bound on this context (a load/eval frame or a future), matching
 		// Clojure's (set! *ns* ...) — so concurrent threads don't stomp each
@@ -4764,6 +4800,7 @@ func installLangNS() {
 	lgCore.Def("base64-decode", b64decodef)
 	lgCore.Def("base64url-encode", b64urlencodef)
 	lgCore.Def("base64url-decode", b64urldecodef)
+	installLoadBundle(lgCore)
 
 	// let-go.types: focused home for lg-specific type predicates (visible, but
 	// not part of the portable Clojure surface). The .lg-defined ones (range?)
@@ -5045,7 +5082,6 @@ func installClojureCompatAliases(ns *vm.Namespace) {
 
 	installJVMStatics(ns)
 	installCoreCompatFns(ns)
-	installLoadBundle(ns)
 	installJVMStubs(ns)
 
 	// Mutable JVM collection shims (see host_hashmap.go / host_arraydeque.go).

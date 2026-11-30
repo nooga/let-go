@@ -343,3 +343,123 @@ func TestLoadBundleReturnsMainValue(t *testing.T) {
 		t.Fatalf("load-bundle returned %v, want :main-value", got)
 	}
 }
+
+// A namespace an earlier bundle only referred to is not loaded: a later
+// bundle that defers it must still run it.
+func TestLoadBundleRunsNamespaceAnEarlierBundleOnlyReferred(t *testing.T) {
+	cleanupNS(t, "lbu.first", "lbu.user", "lbu.lib", "lbu.b-first", "lbu.b-main")
+	withoutNSLoader(t)
+	// Compiling the user needs lbu.lib/x to resolve; deferrableBundle drops
+	// the namespaces it compiles, and this one goes too.
+	rt.NS("lbu.lib").Def("x", vm.NIL)
+	user := writeBundle(t, []nsSource{
+		{"lbu.first", "(ns lbu.first)"},
+		{"lbu.user", "(ns lbu.user) (defn f [] lbu.lib/x)"},
+	})
+	rt.RemoveNS("lbu.lib")
+	lib := writeBundle(t, []nsSource{
+		{"lbu.b-first", "(ns lbu.b-first)"},
+		{"lbu.lib", "(ns lbu.lib) (def x 7)"},
+		{"lbu.b-main", "(ns lbu.b-main)"},
+	})
+
+	if _, err := rt.LoadBundle(user); err != nil {
+		t.Fatalf("loading the user: %v", err)
+	}
+	if _, err := rt.LoadBundle(lib); err != nil {
+		t.Fatalf("loading the library: %v", err)
+	}
+	got, err := runForm(initCompiler(false), "(do (require 'lbu.lib) (lbu.user/f))")
+	if err != nil || got != vm.Int(7) {
+		t.Fatalf("(lbu.user/f) = %v, %v; want 7", got, err)
+	}
+}
+
+// A namespace a later bundle runs eagerly replaces the copy an earlier bundle
+// deferred; a require afterwards keeps the newer one.
+func TestLoadBundleEagerLoadDropsEarlierDeferredCopy(t *testing.T) {
+	cleanupNS(t, "lbe.first", "lbe.lib", "lbe.a", "lbe.b-first")
+	withoutNSLoader(t)
+	a := writeBundle(t, []nsSource{
+		{"lbe.first", "(ns lbe.first)"},
+		{"lbe.lib", "(ns lbe.lib) (def x :a)"},
+		{"lbe.a", "(ns lbe.a)"},
+	})
+	b := writeBundle(t, []nsSource{
+		{"lbe.b-first", "(ns lbe.b-first)"},
+		{"lbe.lib", "(ns lbe.lib) (def x :b)"},
+	})
+
+	if _, err := rt.LoadBundle(a); err != nil {
+		t.Fatalf("loading a: %v", err)
+	}
+	if _, err := rt.LoadBundle(b); err != nil {
+		t.Fatalf("loading b: %v", err)
+	}
+	if rt.NSNeedsLoad("lbe.lib") {
+		t.Fatal("lbe.lib still needs-load after b ran it")
+	}
+	if _, err := rt.RequireNS("lbe.lib"); err != nil {
+		t.Fatalf("require: %v", err)
+	}
+	if got := varValue(t, "lbe.lib", "x"); got != vm.Keyword("b") {
+		t.Fatalf("lbe.lib/x = %v after require, want :b", got)
+	}
+}
+
+// Bundle code runs in the caller's context, so its dynamic bindings apply.
+func TestLoadBundleSeesCallersBindings(t *testing.T) {
+	cleanupNS(t, "lbo.first", "lbo.b", "lbo.a")
+	path := writeBundle(t, []nsSource{
+		{"lbo.first", "(ns lbo.first)"},
+		{"lbo.b", "(ns lbo.b) (def x 7)"},
+		{"lbo.a", `(ns lbo.a) (print "from-bundle")`},
+	})
+	// A future runs in a child context, where a root-only lookup misses
+	// with-out-str's binding.
+	got, err := runForm(initCompiler(false), fmt.Sprintf("(deref (future (with-out-str (load-bundle %q))))", path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != vm.String("from-bundle") {
+		t.Fatalf("captured %v, want \"from-bundle\"", got)
+	}
+}
+
+// A deferred namespace encoded under an alias (clojure.zip for zip) runs its
+// chunk when required.
+func TestLoadBundleDefersAliasedNamespace(t *testing.T) {
+	cleanupNS(t, "lbz.first", "lbz.a")
+	withoutNSLoader(t)
+	if prev := rt.LookupNS("zip"); prev != nil {
+		t.Cleanup(func() { rt.RemoveNS("zip"); rt.RegisterNS(prev) })
+	} else {
+		t.Cleanup(func() { rt.RemoveNS("zip") })
+	}
+	path := writeBundle(t, []nsSource{
+		{"lbz.first", "(ns lbz.first)"},
+		{"clojure.zip", "(ns clojure.zip) (def lbz-marker 7)"},
+		{"lbz.a", "(ns lbz.a)"},
+	})
+	rt.RemoveNS("zip")
+
+	if _, err := rt.LoadBundle(path); err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if _, err := rt.RequireNS("clojure.zip"); err != nil {
+		t.Fatalf("require: %v", err)
+	}
+	if got := varValue(t, "zip", "lbz-marker"); got != vm.Int(7) {
+		t.Fatalf("zip/lbz-marker = %v, want 7", got)
+	}
+}
+
+// load-bundle is an lg extra, so it lives in let-go.core, not clojure.core.
+func TestLoadBundleLivesInLetGoCore(t *testing.T) {
+	if rt.LookupNS(rt.NameLetGoCoreNS).LookupLocal(vm.Symbol("load-bundle")) == nil {
+		t.Fatal("let-go.core/load-bundle is not defined")
+	}
+	if rt.CoreNS.LookupLocal(vm.Symbol("load-bundle")) != nil {
+		t.Fatal("clojure.core defines load-bundle")
+	}
+}
