@@ -1583,6 +1583,13 @@
   (and (seq? form)
        (contains? #{'defprotocol 'deftype 'defmulti 'defmethod} (first form))))
 
+;; field name -> deftype, for fields exactly one of the ns's deftypes declares:
+;; infer-arg-types' (. obj field) constraint.
+(defn- deftype-field-owners [deftypes]
+  (let [pairs  (mapcat (fn [dt] (map (fn [fld] [(str fld) (:name dt)]) (:fields dt))) deftypes)
+        counts (reduce (fn [m p] (assoc m (first p) (inc (get m (first p) 0)))) {} pairs)]
+    (reduce (fn [m p] (if (= 1 (get counts (first p))) (assoc m (first p) (second p)) m)) {} pairs)))
+
 (defn lower-ns-to-go-result [pkg-name ns-name forms]
   "Process a namespace's forms through the Go-lowering pipeline and return
    structured metadata alongside the rendered Go source:
@@ -1640,12 +1647,7 @@
                                        (when-let [t (ir.build/declared-return-type form)]
                                          [(str (unwrap-name (nth form 1))) t])))
                                    defn-forms0))
-        ;; field-name-string -> deftype-name, for fields UNIQUE to one deftype:
-        ;; lets infer-arg-types constrain a param used as (. obj field) to
-        ;; [:dtype T] so struct-receiver params type natively.
-        field-owners (let [pairs  (mapcat (fn [dt] (map (fn [fld] [(str fld) (:name dt)]) (:fields dt))) deftypes)
-                           counts (reduce (fn [m p] (assoc m (first p) (inc (get m (first p) 0)))) {} pairs)]
-                       (reduce (fn [m p] (if (= 1 (get counts (first p))) (assoc m (first p) (second p)) m)) {} pairs))
+        field-owners (deftype-field-owners deftypes)
         ctors       (into {} (map (fn [dt] [(str "->" (:name dt)) (lower-go/go-export-name (:name dt))]) deftypes))
         vm-import   {:path "github.com/nooga/let-go/pkg/vm" :alias "vm"}
         rt-import   {:path "github.com/nooga/let-go/pkg/rt" :alias "rt"}
@@ -1936,6 +1938,13 @@
 
 ;; --- EPIC-012 / ITER-0025: whole-program cross-package direct-call collector ---
 
+;; A *T spec naming this package's own deftype (an unqualified pointer, unlike
+;; *vm.TypedArray). Another package cannot name that type, so a fn whose
+;; signature has one stays out of the cross-package registry.
+(defn- package-local-spec? [spec]
+  (and (string? spec) (pos? (count spec)) (= \* (nth spec 0))
+       (not (some (fn [c] (= \. c)) spec))))
+
 (defn- collect-ns-exports [pkg-name ns-sym forms import-path]
   "Phase-0 discovery for one namespace: run pass-1 lowering (no cross-pkg
    registry) and return {:exports {<key> <cross-pkg-entry>} :refs #{[ns name]}}.
@@ -1959,13 +1968,9 @@
         deftypes    (filterv (fn [c] (= :deftype (:decl-kind c))) captures)
         protocol-method-set (into #{} (mapcat (fn [p] (map (fn [m] (str (first m))) (:methods p))) protocols))
         ctors       (into {} (map (fn [dt] [(str "->" (:name dt)) (lower-go/go-export-name (:name dt))]) deftypes))
-        ;; Mirror lower-ns-to-go's field-owners: bind it here too so infer-arg-types
-        ;; types a (. obj field) receiver param [:dtype T] during phase-0 exactly as
-        ;; it will during phase-1 emission. Without it, the cross-package :needs-error?
-        ;; recorded here can disagree with the emitted signature.
-        field-owners (let [pairs  (mapcat (fn [dt] (map (fn [fld] [(str fld) (:name dt)]) (:fields dt))) deftypes)
-                           counts (reduce (fn [m p] (assoc m (first p) (inc (get m (first p) 0)))) {} pairs)]
-                       (reduce (fn [m p] (if (= 1 (get counts (first p))) (assoc m (first p) (second p)) m)) {} pairs))]
+        ;; Bound as in lower-ns-to-go, so the :param-specs recorded here match
+        ;; the *T params phase 1 emits.
+        field-owners (deftype-field-owners deftypes)]
     (binding [*ns* (the-ns ns-sym)
               ir.passes.typeinfer/*typeinfer-max-drains* nil
               ;; Same pure map bound in lower-ns-to-go so the registry's :go-name and
@@ -1982,7 +1987,9 @@
                       (lower-defn-forms (order-defn-forms defn-forms)))
             exports (reduce
                       (fn [m r]
-                        (let [base (when (:decl r)
+                        (let [base (when (and (:decl r)
+                                              (not (some package-local-spec?
+                                                         (cons (:result-spec r) (:param-specs r)))))
                                      (lower-go/registry-entry-from-result r ns-sym pkg-name))]
                           (if base
                             (into m (map (fn [kv]

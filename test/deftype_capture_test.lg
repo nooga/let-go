@@ -67,7 +67,7 @@
   (testing "(. obj field) on an untyped receiver selects no field on a vm.Value"
     (binding [ir.passes.pipeline/*target* :go]
       (let [result (ir.passes.pipeline/compile-form '(defn -dot-probe [x] (. x side)))]
-        (is (not= :lowered (:status result)))))))
+        (is (= :fallback (:status result)))))))
 
 (deftest lowers-deftype-method-to-receiver-method
   (testing "deftype method lowers to a native Go receiver method with field access"
