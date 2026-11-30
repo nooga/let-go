@@ -27,29 +27,28 @@
     :bit-and :bit-or :bit-xor :bit-and-not :bit-not
     :bit-shift-left :bit-shift-right :unsigned-bit-shift-right})
 
-;; field-name-string -> deftype-name-symbol, for fields that UNIQUELY identify a
-;; deftype in the namespace being lowered. Bound by the pipeline around the
-;; lowering of a ns whose own deftypes are known. A param used as the object of
-;; a field read (. obj field) is thereby constrained to [:dtype T] — so a value
-;; threaded purely as a struct receiver (never arithmetic) still types natively,
-;; and its field reads lower to direct Go selectors instead of a boxed dispatch.
-;; nil (default) disables the constraint at zero cost.
+;; field name (string) -> owning deftype symbol, holding only fields unique to
+;; one deftype in the ns being lowered. A param used as the receiver of
+;; (. obj field) is constrained to [:dtype T]. Uniqueness is per-ns, so callers
+;; guard the *T param rather than trust it. nil disables the constraint.
 (def ^:dynamic *deftype-field-owners* nil)
 
-(defn- constraint-from-user [user-nid f nid]
-  "Type constraint the user inst `user-nid` imposes on operand `nid`.
-   Returns :unknown for ops that don't constrain."
+(defn- constraint-from-user
+  "Type constraint the user inst `user-nid` imposes on operand `nid`:
+   :unknown for ops that don't constrain, :conflict for a use that rules a
+   narrow type out."
+  [user-nid f nid]
   (let [user-op (ir/op user-nid f)]
     (cond
       (contains? int-constraint-ops user-op) :int
-      ;; (. obj field): obj is refs[0]. Constrain it to the deftype that owns
-      ;; `field` (when that field names exactly one deftype). Only the object
-      ;; position is constrained — a field VALUE used elsewhere is unaffected.
+      ;; (. obj field): constrain obj (refs[0]) to the deftype owning field.
       (and (= :dot user-op) *deftype-field-owners*)
       (let [refs (ir/refs user-nid f)]
         (if (and (seq refs) (= nid (first refs)))
+          ;; A field no single deftype owns (shared, or not a deftype field)
+          ;; says the receiver may be something else: a conflict, not silence.
           (let [owner (get *deftype-field-owners* (name (ir/aux user-nid f)))]
-            (if owner [:dtype owner] :unknown))
+            (if owner [:dtype owner] :conflict))
           :unknown))
       :else :unknown)))
 
@@ -75,10 +74,8 @@
 ;; emit a native numeric param the code then misuses. Fail loud instead of
 ;; silently miscompiling (#530 review).
 ;;
-;; Unreachable today: infer-one-load-arg yields only :int or :unknown (see
-;; int-constraint-ops), so concrete-non-numeric? never holds. This is a tripwire
-;; for when arg inference grows concrete non-numeric param types — the
-;; contradiction that would introduce surfaces here instead of downstream.
+;; Reachable through the (. obj field) constraint: a ^long param read as a
+;; deftype's field infers [:dtype T], and the throw makes that fn fall back.
 (defn- assert-hint-agrees-with-inference! [f idx hint inferred]
   (when (concrete-non-numeric? inferred)
     (throw (ex-info (str (ir/fn-name f) ": numeric param hint on arg " idx
@@ -88,15 +85,18 @@
                      :arg idx :hint hint :inferred inferred}))))
 
 (defn- join-types [a b]
-  "Conservative join: if either side is :unknown, return the other.
-   If both agree, return that. If they disagree, fall back to :unknown
-   so we never narrow incorrectly (better to box than to misemit a Go
-   native type)."
+  "Conservative join: :unknown (no constraint) is the identity, agreeing
+   constraints keep their type, and disagreeing ones join to :conflict, which
+   absorbs everything after it so a later use cannot narrow the param again.
+   infer-one-load-arg reports :conflict as :unknown (better to box than to
+   misemit a Go native type)."
   (cond
-    (= a :unknown) b
-    (= b :unknown) a
-    (= a b)        a
-    :else          :unknown))
+    (= a :conflict) a
+    (= b :conflict) b
+    (= a :unknown)  b
+    (= b :unknown)  a
+    (= a b)         a
+    :else           :conflict))
 
 (defn- infer-one-load-arg [f nid]
   "Walk the users of load-arg inst nid; JOIN their op constraints.
@@ -116,7 +116,7 @@
                         (join-types joined (constraint-from-user user-nid f nid))
                         joined)]
           (recur (inc user-nid) joined'))
-        joined))))
+        (if (= joined :conflict) :unknown joined)))))
 
 (defn infer-arg-types
   "Scan the entry block for :load-arg insts and infer each one's type
