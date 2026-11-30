@@ -71,13 +71,18 @@
     (let [f (ctx-fn ctx)]
       (ir/add-source-info! f inst-id (ir/new-named-source-info (str sym))))))
 
-(defn bind-local! [ctx sym inst-id]
+(defn- bind-local-unnamed! [ctx sym inst-id]
+  "bind-local! without naming inst-id after sym: for a binding that only
+   makes sym visible, where inst-id may already carry another local's name."
   (let [s @ctx
         stack (get s :locals)
         top-idx (dec (count stack))
         top (nth stack top-idx)]
-    (reset! ctx (assoc s :locals (assoc stack top-idx (assoc top sym inst-id))))
-    (attach-name! ctx inst-id sym)))
+    (reset! ctx (assoc s :locals (assoc stack top-idx (assoc top sym inst-id))))))
+
+(defn bind-local! [ctx sym inst-id]
+  (bind-local-unnamed! ctx sym inst-id)
+  (attach-name! ctx inst-id sym))
 
 (defn rebind-local! [ctx sym inst-id]
   "Find the nearest frame containing sym and update it there;
@@ -1318,8 +1323,25 @@
         ;; can switch ctx-block if the init expression contains nested
         ;; control flow, so we must re-read ctx-block AFTER building all
         ;; inits and terminate THAT block — not the block we entered with.
-        init-vals (mapv (fn [i] (build-form (nth bindings (inc (* i 2))) ctx))
+        ;; The bindings are sequential, as let's are: each init sees the
+        ;; loop vars bound before it, in a scope dropped before the header.
+        ;; A nested if in a later init rebinds an earlier name to its join
+        ;; BlockArg, so each slot reads its name back unless a later slot
+        ;; rebinds the same name.
+        _         (push-locals! ctx)
+        init-ids  (mapv (fn [i]
+                          (let [v (build-form (nth bindings (inc (* i 2))) ctx)]
+                            (bind-local-unnamed! ctx (nth bindings (* i 2)) v)
+                            v))
                         (range n-slots))
+        init-vals (mapv (fn [i]
+                          (let [sym (nth bindings (* i 2))]
+                            (if (some (fn [j] (= sym (nth bindings (* j 2))))
+                                      (range (inc i) n-slots))
+                              (nth init-ids i)
+                              (lookup-local ctx sym))))
+                        (range n-slots))
+        _         (pop-locals! ctx)
         ;; Look up non-cheap captures' parent-scope InstIds.
         cap-vals  (mapv (fn [sym] (lookup-local ctx sym)) non-cheap-body-caps)
         ;; Branch entry-end → header(init-vals ++ non-cheap-cap-vals).
@@ -1357,9 +1379,12 @@
       (pop-locals! ctx)
       ;; Preserve outer-scope bindings that changed to BlockArgs inside the loop
       ;; (e.g. via nested if join-blocks) so code after the loop sees the
-      ;; threaded value, not a stale cross-block InstId.
+      ;; threaded value, not a stale cross-block InstId. A loop var is not an
+      ;; outer binding: it shadows any outer local of its name, and copying
+      ;; it out would overwrite that local after the loop.
       (doseq [[sym val] post-locals]
-        (when (and (contains? pre-locals sym)
+        (when (and (not (loop-syms sym))
+                   (contains? pre-locals sym)
                    (not= val (get pre-locals sym)))
           (bind-local! ctx sym val)))
       (reset! ctx (-> @ctx
