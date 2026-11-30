@@ -1,6 +1,6 @@
 ---
 status: active
-last-verified: 2026-11-19
+last-verified: 2026-11-29
 authoritative-for:
   - type-lattice-kind-mask
   - numeric-track
@@ -13,9 +13,9 @@ human-verified:
 
 ## The kind mask is a pure set
 
-The kind mask has one bit per kind (`:nil :true :false :bool :int :float :string :char`, plus `:any` and `:unknown`); `:number` is `:int` ∪ `:float`. Join is bitwise OR, and the subset order is the lattice order: a ⊑ b exactly when a's bits are a subset of b's. The mask's integer value is not a total order, and nothing reads it as one.
+The kind mask has one bit per kind (`:nil :true :false :bool :int :float :string :char`, plus `:any` and `:unknown`); `:number` is `:int` ∪ `:float`. Join is bitwise OR on the encoding. The type order is not bit inclusion, because `mask->type` decodes with absorption: any mask with the `:any` bit reads back as `:any`, likewise `:unknown`, and the `:bool` bit covers `:true` and `:false`. So `:int` ⊑ `:any` although `:int`'s bit is not among `:any`'s. The order is defined through the decoded join: a ⊑ b when `mask->type` of a ∪ b is b's type. Nothing reads the mask's integer value as a total order; it is not one.
 
-The mask path is proven equal to the keyword path: `scripts/ti-bitset-proptest.lg` checks mask join against `type-join` over all 26,244 non-constant pairs, and the normalize fast path was checked against the slow path over all 511 kind subsets when it landed (the Go test `lattice.lg` cites for that, `TestZZNormalizeMaskEquiv`, is not on main).
+When the lattice landed, the mask path was checked equal to the keyword path: mask join against `type-join` over all 26,244 non-constant pairs, and the normalize fast path against the slow path over all 511 kind subsets. Neither check runs today: `scripts/ti-bitset-proptest.lg` reads the private `ir.lattice/sort-members` and fails as checked in; the Go test `lattice.lg` cites, `TestZZNormalizeMaskEquiv`, is not on main.
 
 Kinds without a bit (`:ratio`, collection kinds, `[:dtype T]`, arrays) travel as keyword facts on the slow path, unchanged.
 
@@ -29,4 +29,6 @@ The numeric track is not built. The branch that started it (`numeric-handlers-in
 
 ## What depends on it
 
-The execution-form spec's bounds for a parameter, `join(caller argument types) ⊑ T ⊑ meet(usage constraints)` (`docs/superpowers/specs/2026-10-03-execution-form-design.md`), need the usage meet to say which numbers an op accepts. Arithmetic and comparison accept the whole tower; bit ops and checked indexes accept fixnums up to i64; a float op accepts the float bits. With the numeric track those are per-op tower sets, and the meet over a param's uses picks its representation: fixnum bits only unbox to the highest set width (the narrowest that holds every value), float bits only to the highest set float width, and a set spanning chains stays boxed or takes the spec's guarded typed entry. #1139 tracks that work.
+A parameter's type T is bounded from both sides: `join(caller argument types) ⊑ T ⊑ meet(usage constraints)`. The upper bound needs the usage meet to say which numbers an op accepts. Arithmetic and comparison accept the whole tower; bit ops and checked indexes accept fixnums up to i64; a float op accepts the float bits. With the numeric track those are per-op tower sets, and the meet over a param's uses picks its representation: fixnum bits only unbox to the highest set width (the narrowest that holds every value), float bits only to the highest set float width, and a set spanning chains stays boxed or takes a guarded typed entry. #1139 tracks that work.
+
+A usage constraint bounds T at entry only when it holds on every path from entry, not merely on every use. In `(defn guarded-bit [x] (if (int? x) (bit-and x 1) x))` the bit op runs only after the guard: `(guarded-bit 1.5)` returns `1.5`. In `(defn skipped-bit [take-bit? x] (if take-bit? (bit-and x 1) :skipped))` every use of `x` is a bit op, yet `(skipped-bit false 1.5)` returns `:skipped`. A bound from uses that do not hold on every path is still usable; unboxing at entry then needs a runtime guard with a boxed fallback. The Go backend's typed call sites have one: each checks the argument's representation and calls through the var when it does not match, so with #1138's use-based inference both fns above, compiled with `lg compile`, still return the VM's results.
