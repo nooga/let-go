@@ -1583,6 +1583,13 @@
   (and (seq? form)
        (contains? #{'defprotocol 'deftype 'defmulti 'defmethod} (first form))))
 
+;; field name -> deftype, for fields exactly one of the ns's deftypes declares:
+;; infer-arg-types' (. obj field) constraint.
+(defn- deftype-field-owners [deftypes]
+  (let [pairs  (mapcat (fn [dt] (map (fn [fld] [(str fld) (:name dt)]) (:fields dt))) deftypes)
+        counts (reduce (fn [m p] (assoc m (first p) (inc (get m (first p) 0)))) {} pairs)]
+    (reduce (fn [m p] (if (= 1 (get counts (first p))) (assoc m (first p) (second p)) m)) {} pairs)))
+
 (defn lower-ns-to-go-result [pkg-name ns-name forms]
   "Process a namespace's forms through the Go-lowering pipeline and return
    structured metadata alongside the rendered Go source:
@@ -1640,6 +1647,7 @@
                                        (when-let [t (ir.build/declared-return-type form)]
                                          [(str (unwrap-name (nth form 1))) t])))
                                    defn-forms0))
+        field-owners (deftype-field-owners deftypes)
         ctors       (into {} (map (fn [dt] [(str "->" (:name dt)) (lower-go/go-export-name (:name dt))]) deftypes))
         vm-import   {:path "github.com/nooga/let-go/pkg/vm" :alias "vm"}
         rt-import   {:path "github.com/nooga/let-go/pkg/rt" :alias "rt"}
@@ -1652,6 +1660,7 @@
               ir.passes.typeinfer/*typeinfer-max-drains* nil
               ir.passes.typeinfer/*deftype-ctor-types* (when (seq ctor-types) ctor-types)
               ir.passes.typeinfer/*declared-return-types* (when (seq ret-types) ret-types)
+              ir.passes.infer-arg-types/*deftype-field-owners* (when (seq field-owners) field-owners)
               lower-go/*deftype-ctors* (when (seq ctors) ctors)
               lower-go/*protocol-methods* (when (seq protocol-method-set) protocol-method-set)
               ;; Resolve non-injective PascalCase export collisions deterministically;
@@ -1929,6 +1938,13 @@
 
 ;; --- EPIC-012 / ITER-0025: whole-program cross-package direct-call collector ---
 
+;; A *T spec naming this package's own deftype (an unqualified pointer, unlike
+;; *vm.TypedArray). Another package cannot name that type, so a fn whose
+;; signature has one stays out of the cross-package registry.
+(defn- package-local-spec? [spec]
+  (and (string? spec) (pos? (count spec)) (= \* (nth spec 0))
+       (not (some (fn [c] (= \. c)) spec))))
+
 (defn- collect-ns-exports [pkg-name ns-sym forms import-path]
   "Phase-0 discovery for one namespace: run pass-1 lowering (no cross-pkg
    registry) and return {:exports {<key> <cross-pkg-entry>} :refs #{[ns name]}}.
@@ -1951,7 +1967,10 @@
         protocols   (filterv (fn [c] (= :defprotocol (:decl-kind c))) captures)
         deftypes    (filterv (fn [c] (= :deftype (:decl-kind c))) captures)
         protocol-method-set (into #{} (mapcat (fn [p] (map (fn [m] (str (first m))) (:methods p))) protocols))
-        ctors       (into {} (map (fn [dt] [(str "->" (:name dt)) (lower-go/go-export-name (:name dt))]) deftypes))]
+        ctors       (into {} (map (fn [dt] [(str "->" (:name dt)) (lower-go/go-export-name (:name dt))]) deftypes))
+        ;; Bound as in lower-ns-to-go, so the :param-specs recorded here match
+        ;; the *T params phase 1 emits.
+        field-owners (deftype-field-owners deftypes)]
     (binding [*ns* (the-ns ns-sym)
               ir.passes.typeinfer/*typeinfer-max-drains* nil
               ;; Same pure map bound in lower-ns-to-go so the registry's :go-name and
@@ -1960,6 +1979,7 @@
               lower-go/*private-name-overrides* (lower-go/build-private-name-map forms)
               lower-go/*deftype-ctors* (when (seq ctors) ctors)
               lower-go/*protocol-methods* (when (seq protocol-method-set) protocol-method-set)
+              ir.passes.infer-arg-types/*deftype-field-owners* (when (seq field-owners) field-owners)
               lower-go/*protocol-method-sigs* (let [s (protocol-method-sigs deftypes)]
                                                 (when (seq s) s))]
       (let [cross   (atom {})
@@ -1967,7 +1987,9 @@
                       (lower-defn-forms (order-defn-forms defn-forms)))
             exports (reduce
                       (fn [m r]
-                        (let [base (when (:decl r)
+                        (let [base (when (and (:decl r)
+                                              (not (some package-local-spec?
+                                                         (cons (:result-spec r) (:param-specs r)))))
                                      (lower-go/registry-entry-from-result r ns-sym pkg-name))]
                           (if base
                             (into m (map (fn [kv]
@@ -2059,42 +2081,42 @@
    yields nil at its slot (the Go driver treats nil as a per-ns failure,
    preserving per-namespace resilience)."
   (binding [lower-go/*reserved-pkg-idents* (program-pkg-idents specs)]
-  (let [collected  (mapv (fn [s]
-                           (try
-                             (collect-ns-exports (nth s 0) (nth s 1) (nth s 2) (nth s 3))
-                             (catch e
-                               (println (str "WARNING: cross-pkg collect failed for "
-                                             (nth s 1) ": " e))
-                               {:exports {} :refs #{}})))
-                         specs)
-        global-reg (reduce (fn [m c] (merge m (:exports c))) {} collected)
-        ;; Normalize each ref's ns through internal-ns-sym so the wrapper-target
-        ;; match agrees with the registry key space (a ref to clojure.core/nil?
-        ;; and the lowered ns `core` both reduce to 'core) — otherwise the
-        ;; alias-remapped namespaces emit no wrappers and their callers dangle.
-        targets    (reduce (fn [s c]
-                             (into s (map (fn [k] [(lower-go/internal-ns-sym (first k)) (second k)])
-                                          (:refs c))))
-                           #{} collected)
-        ;; Cross-package edges must stay acyclic or the emitted Go has an import
-        ;; cycle. Build the candidate call graph, take its transitive closure,
-        ;; and give each package a registry view that excludes any callee able to
-        ;; reach back to it (those calls keep trampolining). Cycle-free programs
-        ;; are unaffected — every callee passes the reach test.
-        owners     (cross-pkg-owners global-reg)
-        dep-graph  (cross-pkg-dep-graph specs collected owners)
-        reach      (transitive-reach dep-graph)]
-    (binding [*wrapper-target-names*   targets
-              *emit-exported-wrappers* true]
-      (mapv (fn [s]
-              (let [caller (lower-go/internal-ns-sym (str (nth s 1)))]
-                (binding [*cross-pkg-registry* (acyclic-registry-for global-reg reach caller)]
-                  (try
-                    (lower-ns-to-go-result (nth s 0) (nth s 1) (nth s 2))
-                    (catch e
-                      (println (str "WARNING: Go lowering failed for " (nth s 1) ": " e))
-                      nil)))))
-            specs)))))
+    (let [collected  (mapv (fn [s]
+                             (try
+                               (collect-ns-exports (nth s 0) (nth s 1) (nth s 2) (nth s 3))
+                               (catch e
+                                 (println (str "WARNING: cross-pkg collect failed for "
+                                               (nth s 1) ": " e))
+                                 {:exports {} :refs #{}})))
+                           specs)
+          global-reg (reduce (fn [m c] (merge m (:exports c))) {} collected)
+          ;; Normalize each ref's ns through internal-ns-sym so the wrapper-target
+          ;; match agrees with the registry key space (a ref to clojure.core/nil?
+          ;; and the lowered ns `core` both reduce to 'core) — otherwise the
+          ;; alias-remapped namespaces emit no wrappers and their callers dangle.
+          targets    (reduce (fn [s c]
+                               (into s (map (fn [k] [(lower-go/internal-ns-sym (first k)) (second k)])
+                                            (:refs c))))
+                             #{} collected)
+          ;; Cross-package edges must stay acyclic or the emitted Go has an import
+          ;; cycle. Build the candidate call graph, take its transitive closure,
+          ;; and give each package a registry view that excludes any callee able to
+          ;; reach back to it (those calls keep trampolining). Cycle-free programs
+          ;; are unaffected — every callee passes the reach test.
+          owners     (cross-pkg-owners global-reg)
+          dep-graph  (cross-pkg-dep-graph specs collected owners)
+          reach      (transitive-reach dep-graph)]
+      (binding [*wrapper-target-names*   targets
+                *emit-exported-wrappers* true]
+        (mapv (fn [s]
+                (let [caller (lower-go/internal-ns-sym (str (nth s 1)))]
+                  (binding [*cross-pkg-registry* (acyclic-registry-for global-reg reach caller)]
+                    (try
+                      (lower-ns-to-go-result (nth s 0) (nth s 1) (nth s 2))
+                      (catch e
+                        (println (str "WARNING: Go lowering failed for " (nth s 1) ": " e))
+                        nil)))))
+              specs)))))
 
 (defn lower-all-ns-to-go [specs]
   "Compatibility wrapper: vector of rendered Go source strings (or nil). Prefer
