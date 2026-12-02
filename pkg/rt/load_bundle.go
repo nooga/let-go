@@ -90,8 +90,10 @@ func loadBundle(ec *vm.ExecContext, path string) (vm.Value, error) {
 		return nil, err
 	}
 	// A single compilation has no namespace table; its ns form left *ns* on
-	// the namespace it defines.
+	// the namespace it defines, which replaces any copy an earlier bundle
+	// left deferred.
 	if ns, ok := ec.Deref(CurrentNS).(*vm.Namespace); ok {
+		forgetBundleNamespace(ns.Name())
 		ApplyGoOverrides(ns)
 	}
 	return v, nil

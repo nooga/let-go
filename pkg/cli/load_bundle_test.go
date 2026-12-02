@@ -407,6 +407,44 @@ func TestLoadBundleEagerLoadDropsEarlierDeferredCopy(t *testing.T) {
 	}
 }
 
+// A single compilation, as lg -c writes, has no namespace table; the
+// namespace its main chunk defines also replaces an earlier deferred copy.
+func TestLoadBundleLgCLoadDropsEarlierDeferredCopy(t *testing.T) {
+	cleanupNS(t, "lbg.first", "lbg.lib", "lbg.a")
+	withoutNSLoader(t)
+	a := writeBundle(t, []nsSource{
+		{"lbg.first", "(ns lbg.first)"},
+		{"lbg.lib", "(ns lbg.lib) (def x :a)"},
+		{"lbg.a", "(ns lbg.a)"},
+	})
+	dir := t.TempDir()
+	src, b := filepath.Join(dir, "lib.lg"), filepath.Join(dir, "lib.lgb")
+	if err := os.WriteFile(src, []byte("(ns lbg.lib) (def x :b)"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ctx := initCompiler(false)
+	if err := compileLG(ctx, resolver.NewNSResolver(ctx, nil), src, b, ""); err != nil {
+		t.Fatalf("compileLG: %v", err)
+	}
+	rt.RemoveNS("lbg.lib")
+
+	if _, err := rt.LoadBundle(a); err != nil {
+		t.Fatalf("loading a: %v", err)
+	}
+	if _, err := rt.LoadBundle(b); err != nil {
+		t.Fatalf("loading b: %v", err)
+	}
+	if rt.NSNeedsLoad("lbg.lib") {
+		t.Fatal("lbg.lib still needs-load after b ran it")
+	}
+	if _, err := rt.RequireNS("lbg.lib"); err != nil {
+		t.Fatalf("require: %v", err)
+	}
+	if got := varValue(t, "lbg.lib", "x"); got != vm.Keyword("b") {
+		t.Fatalf("lbg.lib/x = %v after require, want :b", got)
+	}
+}
+
 // Bundle code runs in the caller's context, so its dynamic bindings apply.
 func TestLoadBundleSeesCallersBindings(t *testing.T) {
 	cleanupNS(t, "lbo.first", "lbo.b", "lbo.a")
