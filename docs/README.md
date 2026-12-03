@@ -1,6 +1,6 @@
 ---
 status: active
-last-verified: 2026-11-20
+last-verified: 2026-12-03
 authoritative-for:
   - docs-index
 human-verified: 2026-08-11
