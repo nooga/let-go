@@ -164,10 +164,59 @@
           #{header}
           latches))
 
+(defn- post-dominates? [ipdom a b]
+  "True iff block a post-dominates block b: a is on b's immediate
+   post-dominator chain (a block post-dominates itself)."
+  ;; Bounded by the block count, so a malformed chain cannot spin.
+  (loop [x b steps (count ipdom)]
+    (cond
+      (= x a)                               true
+      (or (nil? x) (neg? x) (neg? steps))   false
+      :else                                 (recur (nth ipdom x) (dec steps)))))
+
+(defn- first-post-dominator-outside [ipdom loop-set b]
+  "The nearest strict post-dominator of b outside loop-set, or nil."
+  (loop [x (nth ipdom b) steps (count ipdom)]
+    (cond
+      (or (nil? x) (neg? x) (neg? steps)) nil
+      (not (contains? loop-set x))        x
+      :else                               (recur (nth ipdom x) (dec steps)))))
+
+(def ^:dynamic *max-exit-copy-insts*
+  "Most instructions a multi-arm loop exit may copy. Taking the arms' shared
+   join as the loop's exit structures each arm inline, so a block that two arms
+   reach before the join is emitted once per arm. Past this many copied
+   instructions the loop keeps the goto emitter instead. Across every tracked
+   .lg file most such loops copy nothing and the costliest copies 56;
+   LG_STRESS_EXIT_COPY_LIMIT sweeps it."
+  64)
+
+(defn- region-to [f start stop]
+  "Blocks reachable forward from start without passing stop (stop excluded)."
+  (loop [seen #{} work [start]]
+    (if (empty? work)
+      seen
+      (let [b (peek work) work (pop work)]
+        (if (or (= b stop) (contains? seen b))
+          (recur seen work)
+          (recur (conj seen b) (into work (dom/successors f b))))))))
+
+(defn- exit-copy-cost [f cands join]
+  "Instructions inlining every exit arm up to join would copy: each block in
+   k > 1 arms' regions is emitted k - 1 extra times."
+  (let [freq (frequencies (mapcat (fn [c] (region-to f c join)) cands))]
+    (reduce-kv (fn [acc b k] (+ acc (* (dec k) (count (ir/block-insts b f)))))
+               0
+               freq)))
+
 (defn- loop-exit-of [f loop-set ipdom header]
   "The single exit block of a loop, or :none / :multi. The exit is a block
    OUTSIDE loop-set that a loop block branches to. When several candidates
-   exist we prefer the header's immediate post-dominator if it is one."
+   exist we prefer the header's immediate post-dominator if it is one.
+   Otherwise the arms may rejoin — a cond with two non-recur arms exits through
+   two blocks that branch to one join — and the exit is that join: the first
+   post-dominator of the header outside the loop, provided it post-dominates
+   every arm and inlining the arms copies at most *max-exit-copy-insts*."
   (let [cands (reduce (fn [s b]
                         (reduce (fn [s2 t] (if (contains? loop-set t) s2 (conj s2 t)))
                                 s
@@ -177,8 +226,17 @@
     (cond
       (empty? cands)      :none
       (= 1 (count cands)) (first cands)
-      :else               (let [pd (nth ipdom header)]
-                            (if (contains? cands pd) pd :multi)))))
+      :else               (let [pd   (nth ipdom header)
+                                ;; the header's own ipdom can sit in the loop,
+                                ;; e.g. after an `and` test
+                                join (first-post-dominator-outside ipdom loop-set header)]
+                            (cond
+                              (contains? cands pd) pd
+                              (and (some? join)
+                                   (every? (fn [c] (post-dominates? ipdom join c)) cands)
+                                   (<= (exit-copy-cost f cands join) *max-exit-copy-insts*))
+                              join
+                              :else :multi)))))
 
 ;; --- context helpers --------------------------------------------------
 

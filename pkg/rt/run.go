@@ -22,8 +22,9 @@ import (
 )
 
 // LGBVarResolver resolves a decoded var reference against the live registry:
-// the var's home namespace is materialized bare (no loader trigger) and the
-// name is interned as a stub if not yet defined. The single resolver behind
+// the var's home namespace is materialized bare (no loader trigger), and
+// recorded as referred only if this created it, and the name is interned as a
+// stub if not yet defined. The single resolver behind
 // every .lgb decode site.
 //
 // It records var-ref hit/miss decode stats (LG_DECODE_TAG_STATS). The Note
@@ -32,7 +33,7 @@ import (
 // than a decode-site-specific resolver — makes the counter available at every
 // canonical decode site, not just core boot where it started (#356).
 func LGBVarResolver(nsName, name string) *vm.Var {
-	n := DefNSBare(nsName)
+	n := defNSReferred(nsName)
 	if v := n.LookupLocal(vm.Symbol(name)); v != nil {
 		bytecode.NoteDecodeVarRefHit()
 		return v

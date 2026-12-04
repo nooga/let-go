@@ -29,12 +29,21 @@ func TestDCEKeepsUnusedTrappingQuot(t *testing.T) {
 			"trap would be lost.\ndump:\n%s", dump)
 	}
 
-	// Contrast: an unused non-trapping pure op IS still removable, proving DCE
-	// wasn't blanket-disabled.
-	g := buildLispIR(t, `(defn dead-add [] (let [unused (+ 1 2)] :ok))`)
+	// Checked arithmetic traps too: (+ nil 1) and an overflowing add throw in
+	// the default compiler, so an unused one must stay.
+	h := buildLispIR(t, `(defn dead-add [x] (let [unused (+ x 1)] :ok))`)
+	runLispPass(t, "ir.passes.dce", "dce", h)
+	if dump := lispDump(t, h); !strings.Contains(dump, "Add") {
+		t.Fatalf("DCE removed an unused (+ x 1); its throw on a non-number "+
+			"would be lost.\ndump:\n%s", dump)
+	}
+
+	// Contrast: an unused op that cannot raise IS still removable, proving DCE
+	// wasn't blanket-disabled. A comparison of two numbers never raises.
+	g := buildLispIR(t, `(defn dead-lt [] (let [unused (< 1 2)] :ok))`)
 	runLispPass(t, "ir.passes.dce", "dce", g)
-	if dump := lispDump(t, g); strings.Contains(dump, "Add") {
-		t.Fatalf("DCE should still remove an unused non-trapping (+ 1 2).\ndump:\n%s", dump)
+	if dump := lispDump(t, g); strings.Contains(dump, "Lt") {
+		t.Fatalf("DCE should still remove an unused non-trapping (< 1 2).\ndump:\n%s", dump)
 	}
 
 	// The op classification that drives the split: quot is both pure (so
