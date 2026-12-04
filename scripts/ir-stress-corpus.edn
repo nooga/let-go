@@ -2,7 +2,7 @@
  "IR-stress lower-go corpus: every repo .lg the AOT lowering should handle. Failures against :stress are real lowering gaps - forward/mutual-ref resolution, unsupported arg patterns, gogen emission, lowering-cost timeouts. Widest net: core via go:embed all:core plus tests, examples, scripts; external deps are themselves lowered .lg so they stay IN. Consumer: make ir-stress runs lower-go on :stress minus :exclude. Every tracked .lg file belongs in :stress or :exclude; scripts/ir_stress_corpus_test.go enforces it."
  ;; Every non-excluded file must read and lower. Excludes carry a rationale.
  :exclude
- {}
+ {"test/ir_differential_test.lg" "check/gen-let binds its generator locals (op, t) through a macro lower-go does not resolve"}
  :stress
  ["examples/async.lg"
   "examples/concurrent-primes.lg"
@@ -271,6 +271,7 @@
   "benchmark/compile/numeric.lg"
   "benchmark/compile/page.lg"
   "docs/perf/microbench/compute-bound.lg"
+  "docs/perf/microbench/ir-compile.lg"
   "examples/aot/cross-package/src/app.lg"
   "examples/aot/cross-package/src/lib.lg"
   "examples/aot/native-entry/fib.lg"
@@ -421,6 +422,7 @@
   "test/ir_diff_test.lg"
   "test/ir_fn_literal_cross_block_test.lg"
   "test/ir_junk_agreement.lg"
+  "test/ir_lower_bytecode_test.lg"
   "test/ir_lower_go_statement_try_test.lg"
   "test/ir_lower_stack_discipline_test.lg"
   "test/ir_mul_zero_test.lg"
