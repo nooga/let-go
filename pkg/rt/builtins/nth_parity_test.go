@@ -7,6 +7,7 @@
 package builtins
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/nooga/let-go/pkg/vm"
@@ -62,14 +63,17 @@ func TestNthRejectsMapsAndSets(t *testing.T) {
 		"sorted-map": vm.NewSortedMap(vm.DefaultCompare, []vm.Value{vm.Keyword("b"), vm.Int(1), vm.Keyword("a"), vm.Int(2)}),
 	}
 	for name, coll := range colls {
-		if v, err := Nth(coll, vm.Int(0)); err == nil {
-			t.Errorf("Nth(%s, 0) = %v; want a throw", name, v)
+		calls := map[string]func() (vm.Value, error){
+			"Nth(%s, 0)":             func() (vm.Value, error) { return Nth(coll, vm.Int(0)) },
+			"Nth(%s, -1)":            func() (vm.Value, error) { return Nth(coll, vm.Int(-1)) },
+			"Nth3(%s, 0, :missing)":  func() (vm.Value, error) { return Nth3(coll, vm.Int(0), vm.Keyword("missing")) },
+			"Nth3(%s, -1, :missing)": func() (vm.Value, error) { return Nth3(coll, vm.Int(-1), vm.Keyword("missing")) },
 		}
-		if v, err := Nth3(coll, vm.Int(0), vm.Keyword("missing")); err == nil {
-			t.Errorf("Nth3(%s, 0, :missing) = %v; want a throw", name, v)
-		}
-		if v, err := Nth3(coll, vm.Int(-1), vm.Keyword("missing")); err == nil {
-			t.Errorf("Nth3(%s, -1, :missing) = %v; want a throw", name, v)
+		for format, call := range calls {
+			v, err := call()
+			if !isUnsupportedOperation(err) {
+				t.Errorf(format+" = %v, %v; want an UnsupportedOperationException", name, v, err)
+			}
 		}
 	}
 
@@ -77,4 +81,11 @@ func TestNthRejectsMapsAndSets(t *testing.T) {
 	if v, err := Nth(entry, vm.Int(0)); err != nil || v != vm.Keyword("a") {
 		t.Errorf("Nth(first {:a 1}, 0) = %v, %v; want :a", v, err)
 	}
+}
+
+// isUnsupportedOperation reports whether err is a thrown
+// UnsupportedOperationException, the class rt.Nth and the native prim throw.
+func isUnsupportedOperation(err error) bool {
+	var thrown *vm.ThrownError
+	return errors.As(err, &thrown) && thrown.Value.Type() == vm.ValueType(vm.ClassUnsupportedOperation)
 }
