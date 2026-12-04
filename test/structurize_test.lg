@@ -57,6 +57,19 @@
    ;; dropped to the goto+label emitter (#638).
    '(defn fnrecur [i n] (if (< i n) (recur (inc i) n) i))
    '(defn fnrecur-let [i n] (let [j (inc i)] (if (< j n) (recur j n) j)))
+   ;; A loop whose cond has two non-recur arms exits through two blocks that
+   ;; rejoin before returning. The second row's `and` puts the header's own
+   ;; post-dominator inside the loop, so the join is further up the chain.
+   '(defn flag [xs name dflt] (loop [ys xs]
+                                (cond (empty? ys) dflt
+                                      (= (first ys) name) (second ys)
+                                      :else (recur (rest ys)))))
+   '(defn cmp-seqs [as bs] (loop [as as bs bs]
+                             (cond (and (empty? as) (empty? bs)) 0
+                                   (empty? as) -1
+                                   (empty? bs) 1
+                                   :else (let [c (compare (first as) (first bs))]
+                                           (if (zero? c) (recur (rest as) (rest bs)) c)))))
    ;; lambda-bearing: the OUTER fn's control flow must structure cleanly.
    ;; (each nested fn is a separate IR Function, structurized independently)
    '(defn adder [x] (fn [y] (+ x y)))
@@ -90,6 +103,31 @@
       ;; the recur arm must continue the loop; the exit arm must break
       (is (contains-tag? (:tree r) :continue))
       (is (contains-tag? (:tree r) :break)))))
+
+(deftest multi-arm-loop-exits-break-to-the-join
+  (testing "each exit arm of a two-arm loop breaks to the shared join"
+    (let [r (tree-of '(defn f [xs name dflt] (loop [ys xs]
+                                               (cond (empty? ys) dflt
+                                                     (= (first ys) name) (second ys)
+                                                     :else (recur (rest ys))))))]
+      (is (= 0 (:fallbacks r)))
+      (is (contains-tag? (:tree r) :break))
+      (is (not (contains-tag? (:tree r) :goto))))))
+
+(deftest exit-copy-limit-bounds-duplication
+  ;; cmp-seqs' exit arms rejoin in stages, so taking the final join as the exit
+  ;; copies the shared blocks into each arm. A limit below that cost keeps the
+  ;; goto emitter rather than copy.
+  (let [form '(defn f [as bs] (loop [as as bs bs]
+                                (cond (and (empty? as) (empty? bs)) 0
+                                      (empty? as) -1
+                                      (empty? bs) 1
+                                      :else (let [c (compare (first as) (first bs))]
+                                              (if (zero? c) (recur (rest as) (rest bs)) c)))))]
+    (testing "the default limit structures it"
+      (is (= 0 (:fallbacks (tree-of form)))))
+    (testing "a zero limit refuses to copy and falls back"
+      (is (pos? (binding [st/*max-exit-copy-insts* 0] (:fallbacks (tree-of form))))))))
 
 (deftest nested-loop-structures-cleanly
   (testing "a loop carrying an inner if still has zero fallbacks"

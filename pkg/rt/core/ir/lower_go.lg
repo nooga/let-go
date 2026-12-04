@@ -718,7 +718,7 @@
          ;; sit adjacent to their invoke with only arithmetic between, so they keep the
          ;; inline re-emit. (A shared home for this rule across both backends is a sound
          ;; follow-up — kept per-backend here to close the divergence now.)
-(def ^:private ir-effectful-ops #{:call :tail-call :set-var :def})
+(def ^:private ir-effectful-ops #{:call :tail-call :set-var :def :try :dot})
 
 (defn- block-index-map [insts]
   (let [m (atom {})]
@@ -1484,14 +1484,26 @@
       (gogen/call (gogen/field-sel (gogen/ident "vm") "Boolean") [call])
       call)))
 
-(defn- lower-native-binary-call [op op-str s0 s1 lhs-expr rhs-expr result-spec]
+(defn- lower-native-binary-call [op op-str s0 s1 lhs-expr rhs-expr result-spec rhs-const]
   (let [l (if (and (= "int64" s0) (= "float64" s1)) (float64-cast lhs-expr) lhs-expr)
         r (if (and (= "float64" s0) (= "int64" s1)) (float64-cast rhs-expr) rhs-expr)
-        raw-binary (if (= op :unsigned-bit-shift-right)
+        raw-binary (cond
+                     (= op :unsigned-bit-shift-right)
                      (gogen/call (gogen/ident "int64")
                        [(gogen/binary ">>"
                           (gogen/call (gogen/ident "uint64") [l])
                           (gogen/call (gogen/ident "uint64") [r]))])
+                     ;; Go panics on a negative signed shift count, and rejects
+                     ;; a negative constant one. The boxed helpers and bytecode
+                     ;; shift by uint(count), so a negative count shifts
+                     ;; everything out: 0, or -1 for a negative value shifted
+                     ;; right. A shift by 64 does the same in Go.
+                     (contains? #{:bit-shift-left :bit-shift-right} op)
+                     (gogen/binary op-str l
+                       (cond (nil? rhs-const) (gogen/call (gogen/ident "uint64") [r])
+                             (neg? rhs-const) (gogen/int-lit 64)
+                             :else r))
+                     :else
                      (gogen/binary op-str l r))]
     (if (and (comparison-op? op-str) (= "vm.Value" result-spec))
       (gogen/call (gogen/field-sel (gogen/ident "vm") "Boolean") [raw-binary])
@@ -1518,7 +1530,9 @@
     (when (and lhs-expr rhs-expr)
       (if vm-helper
         (lower-binary-helper-call vm-helper lhs-expr rhs-expr op result-spec)
-        (lower-native-binary-call op op-str s0 s1 lhs-expr rhs-expr result-spec)))))
+        (lower-native-binary-call op op-str s0 s1 lhs-expr rhs-expr result-spec
+                                  (when (= :const (ir/op r1 f))
+                                    (let [a (ir/aux r1 f)] (when (int? a) a))))))))
 
 (defn- lower-unary-rhs [f closed-exprs nid op refs]
   (let [lhs-id   (nth refs 0)
@@ -2237,66 +2251,66 @@
   ([f closed-exprs rid target-type]
    (coerce-arg-to-type f closed-exprs rid target-type nil))
   ([f closed-exprs rid target-type target-lat]
-  (let [src-spec (go-type-spec (ir/type-of rid f))
-        bare     (value-expr f closed-exprs rid)
-        boxed    (box-as-value f closed-exprs rid)]
-    (cond
-      (nil? bare) nil
-      (= target-type "vm.Value")
-      {:expr boxed}
-      ;; Typed-array param (#1055). The Go spec *vm.TypedArray does not carry
-      ;; the element kind, so the LATTICE types decide (target-lat is the
-      ;; callee's declared param type, from the registry entry; nil when the
-      ;; entry predates it). A proven array of the same kind passes through.
-      ;; A different kind, or a proven non-array, bails the whole call to the
-      ;; trampoline, which is bytecode semantics: the hint is ignored there and
-      ;; aget works on any array. An unproven vm.Value gets a guarded assert
-      ;; whose condition also checks Kind(), falling to the trampoline
-      ;; otherwise, so lowered and bytecode agree on every input.
-      (= target-type typed-array-spec)
-      (let [src-kind (array-elem-kind (ir/type-of rid f))
-            want     (array-elem-kind target-lat)]
-        (cond
-          (and src-kind (or (nil? want) (= src-kind want))) {:expr bare}
-          src-kind nil
-          (= src-spec "vm.Value")
-          ;; The comma-ok assert is legal Go only on an interface, and the
-          ;; boxed expr can be concrete even when the lattice says vm.Value: a
-          ;; :const boxes to a literal, and a captured outer local keeps its
-          ;; outer Go type (*vm.TypedArray) while the closure's :load-closed is
-          ;; :unknown. vm.Value(x) is a no-op on an interface, so widen always.
-          {:guard {:boxed (vm-call "Value" [boxed])
-                   :assert-spec typed-array-spec :conv nil
-                   :kind (when want (get array-kind-consts want))}}
-          :else nil))
-      (= src-spec target-type)
-      ;; typeinfer landed on the same Go type already — pass through.
-      {:expr bare}
-      ;; *T (deftype) — devirtualized constructor/method calls prove the dtype
-      ;; upstream, so the pointer assert is sound.
-      (and (string? target-type) (pos? (count target-type)) (= \* (nth target-type 0)))
-      {:expr (gogen/type-assert boxed (gogen/type target-type))}
-      ;; Unproven vm.Value into a typed scalar param: guarded runtime
-      ;; coercion. The assert is only legal Go when the source expr is
-      ;; interface-typed, i.e. src-spec vm.Value; a proven-mismatched
-      ;; scalar (concrete Go type) still bails below.
-      (and (= src-spec "vm.Value") (contains? scalar-guard-specs target-type))
-      (let [[assert-spec conv] (get scalar-guard-specs target-type)
-            ;; box-as-value emits a CONCRETE literal (e.g. vm.Int(0)) for a
-            ;; :const operand whose type typeinfer widened to a vm.Value kind
-            ;; (:number / [:union ...] / :any). Go's comma-ok type assert is
-            ;; legal only on an interface, so widen a const's boxed form to
-            ;; vm.Value first; the assert then matches (native fast path) or
-            ;; falls to the trampoline (genuine mismatch), preserving the
-            ;; bytecode path's dynamic semantics. Non-const boxed exprs are
-            ;; already vm.Value-typed and pass through unchanged (output stays
-            ;; byte-identical for the non-native-primitive guard sites).
-            guard-boxed (if (= :const (ir/op rid f))
-                          (vm-call "Value" [boxed])
-                          boxed)]
-        {:guard {:boxed guard-boxed :assert-spec assert-spec :conv conv}})
-      ;; Proven-mismatched scalars etc.: fall back to the trampoline.
-      :else nil))))
+   (let [src-spec (go-type-spec (ir/type-of rid f))
+         bare     (value-expr f closed-exprs rid)
+         boxed    (box-as-value f closed-exprs rid)]
+     (cond
+       (nil? bare) nil
+       (= target-type "vm.Value")
+       {:expr boxed}
+       ;; Typed-array param (#1055). The Go spec *vm.TypedArray does not carry
+       ;; the element kind, so the LATTICE types decide (target-lat is the
+       ;; callee's declared param type, from the registry entry; nil when the
+       ;; entry predates it). A proven array of the same kind passes through.
+       ;; A different kind, or a proven non-array, bails the whole call to the
+       ;; trampoline, which is bytecode semantics: the hint is ignored there and
+       ;; aget works on any array. An unproven vm.Value gets a guarded assert
+       ;; whose condition also checks Kind(), falling to the trampoline
+       ;; otherwise, so lowered and bytecode agree on every input.
+       (= target-type typed-array-spec)
+       (let [src-kind (array-elem-kind (ir/type-of rid f))
+             want     (array-elem-kind target-lat)]
+         (cond
+           (and src-kind (or (nil? want) (= src-kind want))) {:expr bare}
+           src-kind nil
+           (= src-spec "vm.Value")
+           ;; The comma-ok assert is legal Go only on an interface, and the
+           ;; boxed expr can be concrete even when the lattice says vm.Value: a
+           ;; :const boxes to a literal, and a captured outer local keeps its
+           ;; outer Go type (*vm.TypedArray) while the closure's :load-closed is
+           ;; :unknown. vm.Value(x) is a no-op on an interface, so widen always.
+           {:guard {:boxed (vm-call "Value" [boxed])
+                    :assert-spec typed-array-spec :conv nil
+                    :kind (when want (get array-kind-consts want))}}
+           :else nil))
+       (= src-spec target-type)
+       ;; typeinfer landed on the same Go type already — pass through.
+       {:expr bare}
+       ;; *T (deftype) — devirtualized constructor/method calls prove the dtype
+       ;; upstream, so the pointer assert is sound.
+       (and (string? target-type) (pos? (count target-type)) (= \* (nth target-type 0)))
+       {:expr (gogen/type-assert boxed (gogen/type target-type))}
+       ;; Unproven vm.Value into a typed scalar param: guarded runtime
+       ;; coercion. The assert is only legal Go when the source expr is
+       ;; interface-typed, i.e. src-spec vm.Value; a proven-mismatched
+       ;; scalar (concrete Go type) still bails below.
+       (and (= src-spec "vm.Value") (contains? scalar-guard-specs target-type))
+       (let [[assert-spec conv] (get scalar-guard-specs target-type)
+             ;; box-as-value emits a CONCRETE literal (e.g. vm.Int(0)) for a
+             ;; :const operand whose type typeinfer widened to a vm.Value kind
+             ;; (:number / [:union ...] / :any). Go's comma-ok type assert is
+             ;; legal only on an interface, so widen a const's boxed form to
+             ;; vm.Value first; the assert then matches (native fast path) or
+             ;; falls to the trampoline (genuine mismatch), preserving the
+             ;; bytecode path's dynamic semantics. Non-const boxed exprs are
+             ;; already vm.Value-typed and pass through unchanged (output stays
+             ;; byte-identical for the non-native-primitive guard sites).
+             guard-boxed (if (= :const (ir/op rid f))
+                           (vm-call "Value" [boxed])
+                           boxed)]
+         {:guard {:boxed guard-boxed :assert-spec assert-spec :conv conv}})
+       ;; Proven-mismatched scalars etc.: fall back to the trampoline.
+       :else nil))))
 
 (defn- box-result-from-type
   "Wrap a typed Go expression in the right vm.* constructor so the

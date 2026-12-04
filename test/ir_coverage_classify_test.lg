@@ -23,3 +23,8 @@
   (testing "a string already starting with : passes through unchanged"
     (is (= ":validate/cross-block-ref"
            (cov/classify-error ":validate/cross-block-ref")))))
+
+(deftest lower-go-goto-cfg-bucket
+  (testing "a strict-structured refusal buckets once, whatever the fn"
+    (is (= :lower-go/goto-cfg
+           (cov/classify-error (ex-info "strict-structured: refusing goto-CFG lowering of flag (structurize fallbacks=1)" {}))))))
