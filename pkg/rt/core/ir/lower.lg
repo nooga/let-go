@@ -528,6 +528,41 @@
         (duplicate-slot! l pos))
       (emit-load! l nid (ir/op nid f) (ir/aux nid f)))))
 
+(defn- patch-offset! [c op-ip slot target-ip]
+  "Patch the word at op-ip+slot with target-ip's offset from op-ip — the
+   convention of OP_JUMP and of OP_TRY_PUSH's catch and finally slots."
+  (ir/chunk-update! c (+ op-ip slot) (- target-ip op-ip)))
+
+(defn- emit-try-catch! [l try-ip s0 handler-pos finally?]
+  "Catch arm: the VM has reset to savedSP (= s0) and pushed the error, which
+   becomes the handler's argument."
+  (let [c (chunk-of l)]
+    (patch-offset! c try-ip 1 (ir/chunk-length c))
+    (set-stack-sp! l (inc s0))
+    (duplicate-slot! l handler-pos)
+    (duplicate-slot! l s0)
+    (emit-with-arg! l nil :call 1)
+    (bump-stack-sp! l -1)
+    (ir/chunk-emit-pop-n c (stack-sp l) 1)
+    (bump-stack-sp! l -1)
+    ;; With a finally, the handler outlived catch entry; retire it.
+    (when finally?
+      (ir/chunk-emit-try-pop c (stack-sp l)))))
+
+(defn- emit-try-finally! [l try-ip jump-ip s0 finally-pos]
+  "Finally arm, entered at s0+1 on every path: over the try/catch result, or
+   over the VM's placeholder after an abnormal entry."
+  (let [c      (chunk-of l)
+        fin-ip (ir/chunk-length c)]
+    (patch-offset! c try-ip 2 fin-ip)
+    (patch-offset! c jump-ip 1 fin-ip)
+    (set-stack-sp! l (inc s0))
+    (duplicate-slot! l finally-pos)
+    (emit-with-arg! l nil :call 0)
+    (ir/chunk-emit-pop c (stack-sp l))
+    (bump-stack-sp! l -1)
+    (ir/chunk-emit-finally-end c (stack-sp l) (- fin-ip (ir/chunk-length c)))))
+
 (defn- lower-try! [l nid]
   "Lower a :try whose closures (body, then optional handler, then optional
    finally) sit on top of the stack. Emits the bytecode compiler's
@@ -538,61 +573,32 @@
      TRY_POP; JUMP fin|after
      catch:  [err] DUP handler; DUP err; INVOKE 1; POP_N 1; TRY_POP if fin
      fin:    DUP finally; INVOKE 0; POP; FINALLY_END
-     after:  POP_N n          ; drop the closures, keep the result
-
-   Every path reaches fin and after at savedSP+1: the VM restores savedSP
-   and pushes the error (catch) or a placeholder (abnormal finally entry)."
+     after:  POP_N n          ; drop the closures, keep the result"
   (let [f        (f-of l)
         c        (chunk-of l)
         aux      (ir/aux nid f)
         handler? (:has-handler aux)
         finally? (:has-finally aux)
         n        (count (ir/refs nid f))
-        base     (- (stack-sp l) n)          ; position of the body closure
-        handler-pos (when handler? (inc base))
-        finally-pos (when finally? (+ base (if handler? 2 1)))
-        s0       (stack-sp l)]
+        s0       (stack-sp l)
+        base     (- s0 n)]                   ; position of the body closure
     (record-source-info! l nid)
     (if (not (or handler? finally?))
       ;; Unguarded: the body closure is alone on top; call it in place.
       (emit-with-arg! l nil :call 0)
-      (let [try-ip (ir/chunk-emit-try-push c s0)]
-        ;; body
-        (duplicate-slot! l base)
-        (emit-with-arg! l nil :call 0)
-        (ir/chunk-emit-try-pop c (stack-sp l))
-        (let [jump-arg-ip (emit-placeholder! l nil :branch)
-              jump-ip     (dec jump-arg-ip)]
-          ;; catch: the VM resets to savedSP (= s0) and pushes the error
-          (when handler?
-            (let [catch-ip (ir/chunk-length c)
-                  err-pos  s0]
-              (ir/chunk-update! c (+ try-ip 1) (- catch-ip try-ip))
-              (set-stack-sp! l (inc s0))
-              (duplicate-slot! l handler-pos)
-              (duplicate-slot! l err-pos)
-              (emit-with-arg! l nil :call 1)
-              (bump-stack-sp! l -1)
-              (ir/chunk-emit-pop-n c (stack-sp l) 1)
-              (bump-stack-sp! l -1)
-              (when finally?
-                (ir/chunk-emit-try-pop c (stack-sp l)))))
-          (if finally?
-            (let [fin-ip (ir/chunk-length c)]
-              (ir/chunk-update! c (+ try-ip 2) (- fin-ip try-ip))
-              (ir/chunk-update! c jump-arg-ip (- fin-ip jump-ip))
-              (set-stack-sp! l (inc s0))
-              (duplicate-slot! l finally-pos)
-              (emit-with-arg! l nil :call 0)
-              (ir/chunk-emit-pop c (stack-sp l))
-              (bump-stack-sp! l -1)
-              (let [end-ip (ir/chunk-length c)]
-                (ir/chunk-emit-finally-end c (stack-sp l) (- fin-ip end-ip))))
-            (ir/chunk-update! c jump-arg-ip (- (ir/chunk-length c) jump-ip)))
-          ;; after: [closures… result] → [result]
-          (set-stack-sp! l (inc s0))
-          (ir/chunk-emit-pop-n c (stack-sp l) n)
-          (set-stack-sp! l (inc base)))))))
+      (let [try-ip  (ir/chunk-emit-try-push c s0)
+            _       (duplicate-slot! l base)
+            _       (emit-with-arg! l nil :call 0)
+            _       (ir/chunk-emit-try-pop c (stack-sp l))
+            jump-ip (dec (emit-placeholder! l nil :branch))]
+        (when handler?
+          (emit-try-catch! l try-ip s0 (inc base) finally?))
+        (if finally?
+          (emit-try-finally! l try-ip jump-ip s0 (+ base (if handler? 2 1)))
+          (patch-offset! c jump-ip 1 (ir/chunk-length c)))
+        (set-stack-sp! l (inc s0))
+        (ir/chunk-emit-pop-n c (stack-sp l) n)
+        (set-stack-sp! l (inc base))))))
 
 ;; --- per-op emission -------------------------------------------------
 
@@ -1095,14 +1101,29 @@
       (ir/chunk-set-max-stack! c (+ (ir/chunk-max-stack c) max-params)))
     (chunk-of l)))
 
+(defn- retry-block [e f normalize]
+  "The join to normalize when e is a junk-below mismatch in f that is not
+   normalized yet, else nil. :junk-fn tells f's own mismatch from an inner
+   fn's, which is raised while emitting that fn's template and names one of
+   ITS blocks."
+  (let [d (ex-data e)
+        b (:junk-block d)]
+    (when (and (some? b)
+               (identical? f (:junk-fn d))
+               (not (contains? normalize b)))
+      b)))
+
 (defn lower [f]
   "Lower IR Function f to a *vm.CodeChunk. Returns the boxed chunk on
    success; throws on cross-block direct-Refs uses (only branch-arg
    uses may cross blocks)."
   (when (nil? f)
     (throw (ex-info "ir/lower: nil function" {:fn :lower :type (type f) :value f})))
-  ;; Legalize a private copy: the caller's IR may still go to the Go backend
-  ;; (lower-fn-all lowers one IR both ways), which needs none of this.
+  ;; Legalize a copy of the IR, which may still go to the Go backend
+  ;; (lower-fn-all lowers one IR both ways). The copy shares the :types and
+  ;; :source-info side tables and the consts pool with the original; that is
+  ;; safe because legalizing adds only block-args, which carry no type or
+  ;; source info, and lowering always interned into the fn's consts pool.
   (let [f (legalize-for-stack! (atom @f))]
     ;; Whether a :branch carries its junk (JUMP) or drops it (RECUR) is decided
     ;; in emission order, so two preds of one join can disagree. On a mismatch,
@@ -1110,16 +1131,7 @@
     ;; RECUR. Fns that lower first time are emitted exactly as before.
     (loop [normalize #{}]
       (let [r (try (lower-once f normalize)
-                   (catch e
-                     ;; :junk-fn — an inner fn's mismatch (lowered while
-                     ;; emitting its template) names a block of THAT fn.
-                     (let [d (ex-data e)
-                           b (:junk-block d)]
-                       (if (and (some? b)
-                                (identical? f (:junk-fn d))
-                                (not (contains? normalize b)))
-                         {::retry b}
-                         (throw e)))))]
-        (if (and (map? r) (contains? r ::retry))
-          (recur (conj normalize (::retry r)))
+                   (catch e (or (retry-block e f normalize) (throw e))))]
+        (if (number? r)
+          (recur (conj normalize r))
           r)))))
