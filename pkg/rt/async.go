@@ -587,17 +587,16 @@ func installAsyncNS() {
 			}
 		}
 		out := make(vm.Chan, bufSize)
-		// Count channels and start goroutines
-		done := make(chan struct{})
-		count := 0
+		var wg sync.WaitGroup
 		for s := seq.Seq(); s != nil; s = s.Next() {
 			ch, ok := s.First().(vm.Chan)
 			if !ok {
 				continue
 			}
-			count++
+			wg.Add(1)
 			c := ch
 			ec.Scope().Go(func(ctx context.Context) {
+				defer wg.Done()
 				for {
 					v, ok, live := ctxRecv(ctx, c)
 					if !live {
@@ -610,21 +609,12 @@ func installAsyncNS() {
 						return
 					}
 				}
-				select {
-				case done <- struct{}{}:
-				case <-ctx.Done():
-				}
 			})
 		}
-		// Close output when all inputs are done
-		ec.Scope().Go(func(ctx context.Context) {
-			for range count {
-				select {
-				case <-done:
-				case <-ctx.Done():
-					return
-				}
-			}
+		// Close output once every input worker has exited, whether its input
+		// closed or the scope was cancelled.
+		ec.Scope().Go(func(context.Context) {
+			wg.Wait()
 			close(out)
 		})
 		return out, nil
@@ -648,6 +638,7 @@ func installAsyncNS() {
 		// Convey the caller's bindings into the loop goroutine (like future).
 		childEc := ec.Child()
 		ec.Scope().Go(func(ctx context.Context) {
+			defer close(out)
 			acc := init
 			for {
 				v, ok, live := ctxRecv(ctx, ch)
@@ -664,7 +655,6 @@ func installAsyncNS() {
 				acc = result
 			}
 			out <- acc // out is buffered (cap 1); never blocks
-			close(out)
 		})
 		return out, nil
 	})
@@ -681,6 +671,7 @@ func installAsyncNS() {
 		}
 		out := make(vm.Chan, 1)
 		ec.Scope().Go(func(ctx context.Context) {
+			defer close(out)
 			acc := coll
 			for {
 				v, ok, live := ctxRecv(ctx, ch)
@@ -695,7 +686,6 @@ func installAsyncNS() {
 				}
 			}
 			out <- acc // out is buffered (cap 1); never blocks
-			close(out)
 		})
 		return out, nil
 	})
@@ -711,12 +701,12 @@ func installAsyncNS() {
 		}
 		ch := make(vm.Chan)
 		ec.Scope().Go(func(ctx context.Context) {
+			defer close(ch)
 			for s := seq.Seq(); s != nil; s = s.Next() {
 				if !ctxSend(ctx, ch, s.First()) {
 					return
 				}
 			}
-			close(ch)
 		})
 		return ch, nil
 	})
@@ -1129,6 +1119,8 @@ func installAsyncNS() {
 		// Convey the caller's bindings into the loop goroutine (like future).
 		childEc := ec.Child()
 		ec.Scope().Go(func(ctx context.Context) {
+			defer close(falseCh)
+			defer close(trueCh)
 			for {
 				v, ok, live := ctxRecv(ctx, src)
 				if !live {
@@ -1148,8 +1140,6 @@ func installAsyncNS() {
 					}
 				}
 			}
-			close(trueCh)
-			close(falseCh)
 		})
 		return vm.NewArrayVector([]vm.Value{trueCh, falseCh}), nil
 	})
@@ -1179,6 +1169,7 @@ func installAsyncNS() {
 		// Convey the caller's bindings into the loop goroutine (like future).
 		childEc := ec.Child()
 		ec.Scope().Go(func(ctx context.Context) {
+			defer close(out)
 			for {
 				args := make([]vm.Value, len(chs))
 				allOk := true
@@ -1204,7 +1195,6 @@ func installAsyncNS() {
 					return
 				}
 			}
-			close(out)
 		})
 		return out, nil
 	})
@@ -1224,6 +1214,7 @@ func installAsyncNS() {
 		}
 		out := make(vm.Chan)
 		ec.Scope().Go(func(ctx context.Context) {
+			defer close(out)
 			count := int(n)
 			for range count {
 				v, ok, live := ctxRecv(ctx, ch)
@@ -1237,7 +1228,6 @@ func installAsyncNS() {
 					return
 				}
 			}
-			close(out)
 		})
 		return out, nil
 	})

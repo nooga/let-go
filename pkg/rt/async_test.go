@@ -139,9 +139,22 @@ func TestAsyncGoroutinesTrackedAndDrained(t *testing.T) {
 	}
 }
 
+// expectClosed fails unless a receive on ch reports closed within a second.
+func expectClosed(t *testing.T, name string, ch vm.Chan) {
+	t.Helper()
+	select {
+	case v, ok := <-ch:
+		if ok {
+			t.Fatalf("%s: got %v after scope close, want a closed channel", name, v)
+		}
+	case <-time.After(time.Second):
+		t.Fatalf("%s: channel still open after scope close", name)
+	}
+}
+
 // TestAsyncMapOwnedByCallerScope (#806): the async/map worker belongs to the
-// scope that called it, so closing that scope stops the worker and the mapped
-// fn never sees a value put after the close.
+// scope that called it, so closing that scope stops the worker, closes its
+// output, and the mapped fn never sees a value put after the close.
 func TestAsyncMapOwnedByCallerScope(t *testing.T) {
 	mapf := asyncFn(t, "map")
 	var calls atomic.Int32
@@ -153,13 +166,15 @@ func TestAsyncMapOwnedByCallerScope(t *testing.T) {
 
 	ec := vm.NewExecContext()
 	s := vm.OpenChildEC(ec)
-	if _, err := ec.Invoke(mapf, []vm.Value{f, vm.NewArrayVector([]vm.Value{in})}); err != nil {
+	out, err := ec.Invoke(mapf, []vm.Value{f, vm.NewArrayVector([]vm.Value{in})})
+	if err != nil {
 		t.Fatalf("invoke: %v", err)
 	}
 	if got := s.LiveTree(); got != 1 {
 		t.Fatalf("expected the map worker in the calling scope, live=%d", got)
 	}
 	vm.CloseScoped(s, time.Second)
+	expectClosed(t, "map", out.(vm.Chan))
 
 	select {
 	case in <- vm.Int(1):
@@ -168,6 +183,63 @@ func TestAsyncMapOwnedByCallerScope(t *testing.T) {
 	}
 	if n := calls.Load(); n != 0 {
 		t.Fatalf("mapped fn ran %d time(s) after scope close", n)
+	}
+}
+
+// TestAsyncMergeClosesOutputOnScopeClose: with one merge worker parked
+// sending a value nobody reads and another parked on an empty input, closing
+// the scope stops both and closes the shared output once.
+func TestAsyncMergeClosesOutputOnScopeClose(t *testing.T) {
+	full := make(vm.Chan, 1)
+	full <- vm.Int(1)
+	empty := make(vm.Chan)
+
+	ec := vm.NewExecContext()
+	s := vm.OpenChildEC(ec)
+	out, err := ec.Invoke(asyncFn(t, "merge"), []vm.Value{vm.NewArrayVector([]vm.Value{full, empty})})
+	if err != nil {
+		t.Fatalf("invoke: %v", err)
+	}
+	deadline := time.Now().Add(time.Second)
+	for len(full) > 0 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	vm.CloseScoped(s, time.Second)
+	expectClosed(t, "merge", out.(vm.Chan))
+}
+
+// TestAsyncOwnedOutputsCloseOnScopeClose: the other helpers that create the
+// channels they return close them when the calling scope closes, so a reader
+// outside the scope sees the end of the channel instead of waiting forever.
+func TestAsyncOwnedOutputsCloseOnScopeClose(t *testing.T) {
+	last, _ := vm.NativeFnType.Wrap(func(a []vm.Value) (vm.Value, error) {
+		return a[len(a)-1], nil
+	})
+	for _, tc := range []struct {
+		name string
+		args func(in vm.Chan) []vm.Value
+	}{
+		{"take", func(in vm.Chan) []vm.Value { return []vm.Value{vm.Int(2), in} }},
+		{"to-chan!", func(vm.Chan) []vm.Value { return []vm.Value{vm.NewArrayVector([]vm.Value{vm.Int(1)})} }},
+		{"reduce", func(in vm.Chan) []vm.Value { return []vm.Value{last, vm.Int(0), in} }},
+		{"into", func(in vm.Chan) []vm.Value { return []vm.Value{vm.NewArrayVector(nil), in} }},
+		{"split", func(in vm.Chan) []vm.Value { return []vm.Value{last, in} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ec := vm.NewExecContext()
+			s := vm.OpenChildEC(ec)
+			ret, err := ec.Invoke(asyncFn(t, tc.name), tc.args(make(vm.Chan)))
+			if err != nil {
+				t.Fatalf("invoke: %v", err)
+			}
+			vm.CloseScoped(s, time.Second)
+			if pair, ok := ret.(vm.ArrayVector); ok {
+				expectClosed(t, tc.name+" true", pair.ValueAt(vm.Int(0)).(vm.Chan))
+				expectClosed(t, tc.name+" false", pair.ValueAt(vm.Int(1)).(vm.Chan))
+				return
+			}
+			expectClosed(t, tc.name, ret.(vm.Chan))
+		})
 	}
 }
 
