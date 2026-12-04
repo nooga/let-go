@@ -36,6 +36,15 @@
 ;;                          vs the baseline (ITER-0021 ratchet; exits non-zero
 ;;                          on regression or corpus drift). See `make
 ;;                          ir-stress-gate`.
+;;   LG_STRESS_STRICT_STRUCTURED
+;;                          "1" = lower-go refuses its goto+label emitter
+;;                          (ir.lower-go/*strict-structured?*): a fn whose CFG
+;;                          structurize cannot recover then FAILS instead of
+;;                          scoring :ok, so the census sees that gap.
+;;   LG_STRESS_EXIT_COPY_LIMIT
+;;                          integer: overrides
+;;                          ir.structurize/*max-exit-copy-insts*, the most
+;;                          instructions a multi-arm loop exit may copy.
 ;;
 ;; Examples:
 ;;   # IR-pipeline self-AOT pass rate (most common):
@@ -103,6 +112,13 @@
 ;; different things (lower.lg's stack-position materialize vs lower_go.lg's
 ;; structured control flow). Give it its own baseline file via
 ;; LG_STRESS_BASELINE so the two ratchets don't overwrite each other.
+;; Set the ROOT, not a binding: each fixture runs under future*, which does
+;; not inherit a binding made here.
+(when (= "1" (System/getenv "LG_STRESS_STRICT_STRUCTURED"))
+  (alter-var-root #'ir.lower-go/*strict-structured?* (constantly true)))
+(when-let [n (System/getenv "LG_STRESS_EXIT_COPY_LIMIT")]
+  (alter-var-root #'ir.structurize/*max-exit-copy-insts* (constantly (parse-long n))))
+
 (def corpus-backend
   (let [v (System/getenv "LG_STRESS_BACKEND")]
     (cond
@@ -267,14 +283,20 @@
       (when (and (seq? a) (= 'quote (first a)) (symbol? (second a)))
         (second a)))))
 
+(defn- ns-form? [f]
+  (and (seq? f) (= 'ns (first f)) (symbol? (second f))))
+
 (defn ns-segments [forms]
-  "Split a file's top-level forms at each (in-ns 'x) into [ns-sym forms]
-   pairs, in file order. The first segment's ns-sym is nil: it runs in the
-   namespace the file's own ns form set up."
+  "Split a file's top-level forms into [entry forms] pairs, in file order, at
+   each (in-ns 'x) and at each (ns x ...) after the file's leading one: a file
+   may define a second namespace partway through and refer to its vars later.
+   entry is the form that opened the segment; the first segment's is nil, as it
+   runs in the namespace the file's own ns form set up."
   (reduce (fn [segs f]
-            (if-let [target (in-ns-target f)]
-              (conj segs [target []])
-              (update-in segs [(dec (count segs)) 1] conj f)))
+            (let [leading? (and (= 1 (count segs)) (empty? (second (first segs))))]
+              (if (or (in-ns-target f) (and (ns-form? f) (not leading?)))
+                (conj segs [f []])
+                (update-in segs [(dec (count segs)) 1] conj f))))
           [[nil []]]
           forms))
 
@@ -289,9 +311,11 @@
       (finally
         (eval (list 'clojure.core/in-ns (list 'quote home)))))))
 
-(defn enter-segment! [seg-ns]
-  (when seg-ns
-    (try (eval (list 'clojure.core/in-ns (list 'quote seg-ns))) (catch e nil))))
+(defn enter-segment! [entry]
+  "Evaluate the (in-ns 'x) or (ns x ...) form that opened a segment, so an ns
+   segment also gets its refers and requires, as loading the file would."
+  (when entry
+    (try (eval entry) (catch e nil))))
 
 ;; Fixture enumeration is delegated to the lowering pipeline's canonical
 ;; `lowerable-fn-forms` (ir.passes.pipeline) — see stress-file. A `defn` is
@@ -406,27 +430,13 @@
 
 (defn try-lower-go [form]
   "Run form through the AOT path: build IR + lower to Go (bridge mode).
-   Returns :ok | :fallback-<reason> | error-classification.
-   Does NOT eval/intern — safe to run against the live IR pipeline."
+   Returns :ok | error-classification. Does NOT eval/intern — safe to run
+   against the live IR pipeline. Shape classification, including the fail-loud
+   :else that keeps an unknown compile-form result from scoring as coverage,
+   lives in ir.coverage/classify-lower-go-result."
   (try
     (binding [ir.passes.pipeline/*target* :go]
-      (let [result (ir.passes.pipeline/compile-form form)]
-        (cond
-          ;; Single-arity success
-          (and (map? result) (= :lowered (:status result)))
-          :ok
-          ;; Single-arity fallback — route reason through classify-error so
-          ;; gogen/lower-go fallback reasons land in the same structural
-          ;; buckets as build-side throws (e.g. :gogen/bad-identifier rather
-          ;; than a long unique 'fallback | ...' string per defn).
-          (and (map? result) (= :fallback (:status result)))
-          (ir.coverage/classify-error (or (:reason result) "no-reason"))
-          ;; Multi-arity template: succeed if every arity lowered
-          (and (map? result) (= :multi-fn-template (:kind result)))
-          (if (every? (fn [e] (some? (:fn e))) (:fns result))
-            :ok
-            :multi-arity-partial-fallback)
-          :else :ok)))
+      (ir.coverage/classify-lower-go-result (ir.passes.pipeline/compile-form form)))
     (catch e (ir.coverage/classify-error e))))
 
 (defn try-lower-bytecode [form]
@@ -667,8 +677,8 @@
         (require-deps! ns-form-)
         (let [results
               (reduce
-                (fn [acc [seg-ns forms]]
-                  (enter-segment! seg-ns)
+                (fn [acc [entry forms]]
+                  (enter-segment! entry)
                   (require-top-level! (cons 'do forms))
                   ;; One expansion pass over the segment (AFTER the requires, so
                   ;; the file's macros — defn, deftest, when-var-exists, ... —
@@ -682,13 +692,30 @@
                     ;; without clobbering loaded vars (map/filter/...).
                     (when-let [decl-names (seq (remove (fn [nm] (some? (resolve nm))) names))]
                       (try (eval (cons 'declare decl-names)) (catch e nil)))
+                    ;; A multi-arity fn on the Go path classifies per arity
+                    ;; (a vector): each arity is its own row, so a partial
+                    ;; lowering earns partial credit. Its time splits evenly.
                     (into acc
-                          (mapv (fn [d]
-                                  (let [name (nth d 1)
-                                        [r ms] (try-ir-timed d)]
-                                    (log! path name r ms)
-                                    [name [r ms]]))
-                                defns))))
+                          (mapcat (fn [d]
+                                    (let [name (nth d 1)
+                                          [r ms] (try-ir-timed d)
+                                          ;; Label each arity by its param count
+                                          ;; when the form's arity lists line up
+                                          ;; with the entries, else by position.
+                                          units (if (vector? r)
+                                                  (let [each (/ ms (max 1 (count r)))
+                                                        arity-lists (filter (fn [a] (and (seq? a) (vector? (first a))))
+                                                                            (drop 2 d))
+                                                        labels (if (= (count arity-lists) (count r))
+                                                                 (map (fn [a] (count (first a))) arity-lists)
+                                                                 (range))]
+                                                    (map (fn [lbl ri] [(symbol (str name "/" lbl)) ri each]) labels r))
+                                                  [[name r ms]])]
+                                      (map (fn [[nm ri t]]
+                                             (log! path nm ri t)
+                                             [nm [ri t]])
+                                           units)))
+                                  defns))))
                 []
                 (ns-segments (rest parsed)))]
           (let [ok     (count (filter (fn [[_ [r _]]] (= :ok r)) results))
@@ -735,10 +762,10 @@
       ;; Each segment is entered in file order and searched in its own ns, so
       ;; the traced defn is built where the file defines it.
       (let [[defns target]
-            (reduce (fn [[seen found] [seg-ns forms]]
+            (reduce (fn [[seen found] [entry forms]]
                       (if found
                         (reduced [seen found])
-                        (do (enter-segment! seg-ns)
+                        (do (enter-segment! entry)
                             (require-top-level! (cons 'do forms))
                             (let [ds (:fixtures (ir.passes.pipeline/analyze-ns-forms forms))]
                               [(into seen ds)
@@ -773,8 +800,8 @@
               (when ns-sym
                 (eval (list 'clojure.core/in-ns (list 'quote ns-sym))))
               (require-deps! ns-form-)
-              (doseq [[seg-ns forms] (ns-segments (rest parsed))]
-                (enter-segment! seg-ns)
+              (doseq [[entry forms] (ns-segments (rest parsed))]
+                (enter-segment! entry)
                 (require-top-level! (cons 'do forms))
                 (declare-own-defns! (cons 'do forms))))))
         (catch e nil)))  ;; Silently skip load errors; we'll catch them per-fixture
