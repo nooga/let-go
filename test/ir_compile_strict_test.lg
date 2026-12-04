@@ -106,3 +106,38 @@
       (is (not= :ok bucket))
       (is (string? bucket))
       (is (some? (re-find #"census/unexpected-result-shape" bucket))))))
+
+;; The lower-go census (try-lower-go -> classify-lower-go-result) holds the same
+;; fail-loud rule: it used to end in `:else :ok`, so any compile-form result it
+;; did not recognize counted as native-lowering coverage.
+(deftest lower-go-census-classifies-known-success-shapes
+  (testing "a {:status :lowered} status map is a pass"
+    (is (= :ok (coverage/classify-lower-go-result {:status :lowered}))))
+  (testing "a multi-fn template scores each entry; every lowered entry passes"
+    ;; multi-arity entries carry :fn; lambda-lift entries carry :fn via entryize
+    (is (= [:ok :ok] (coverage/classify-lower-go-result
+                       {:kind :multi-fn-template :fns [{:fn 'a} {:fn 'b :lifted? true}]})))))
+
+(deftest lower-go-census-classifies-failure-channels
+  (testing "compile-form's String error channel classifies, not :ok"
+    (is (not= :ok (coverage/classify-lower-go-result "ir/build: unresolved symbol foo"))))
+  (testing "a {:status :fallback} map classifies via its :reason"
+    (is (not= :ok (coverage/classify-lower-go-result {:status :fallback :reason "no-reason"}))))
+  (testing "a fallen-back arity fails under its own bucket; the others still pass"
+    (is (= [:ok (coverage/classify-error "x")]
+           (coverage/classify-lower-go-result
+             {:kind :multi-fn-template :fns [{:fn 'a} {:status :fallback :reason "x"}]}))))
+  (testing "public compile-form marks every template :lowered; that does not hide a fallback"
+    (let [r (coverage/classify-lower-go-result
+              {:kind :multi-fn-template :status :lowered
+               :fns [{:fn 'a}
+                     {:status :fallback
+                      :reason "strict-structured: refusing goto-CFG lowering of f (structurize fallbacks=1)"}]})]
+      (is (= [:ok :lower-go/goto-cfg] r)))))
+
+(deftest lower-go-census-scores-unknown-shape-loud
+  (testing "an unknown status map or a non-map value is classified LOUD"
+    (doseq [r [{:status :some-future-variant} nil 42]]
+      (let [bucket (coverage/classify-lower-go-result r)]
+        (is (not= :ok bucket))
+        (is (some? (re-find #"census/unexpected-result-shape" (str bucket))))))))
