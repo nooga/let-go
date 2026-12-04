@@ -671,65 +671,76 @@
              (inc i)))))
 
 (defn build-comparison-chain [op-kw args ctx]
-  "[a b c d] → (and (op a b) (op b c) (op c d)): one comparison Inst per
-   ADJACENT pair of original args, joined with real short-circuiting `if`s
-   (same shape the `and` macro expands to) instead of fold-binary-chain's
-   left fold. Reuses build-if/build-form for the join logic, so this needs
-   no new IR op — just gensym'd locals naming each pairwise comparison so
-   the synthetic `if` forms below can refer back to them by symbol."
+  "[a b c d] → (and (op a b) (op b c) (op c d)) over the already-built args,
+   as `and` expands it: each pairwise comparison runs only when the ones
+   before it held, so (< 1 0 nil) is false without comparing 0 to nil. The
+   args are bound to gensym'd locals so the synthetic forms below can name
+   them; the comparison head is the core-qualified symbol, which the
+   intrinsic gate takes as the builtin and no local can shadow."
   (push-locals! ctx)
-  (let [pair-syms (mapv (fn [i]
-                          (let [pid (add-inst! ctx (ctx-block ctx) op-kw
-                                      [(nth args i) (nth args (inc i))] nil)
-                                sym (ctx-gensym! ctx "cmp__")]
-                            (bind-local! ctx sym pid)
-                            sym))
-                        (range (dec (count args))))
-        chain-form (reduce (fn [acc sym] (list 'if sym acc false))
+  (let [arg-syms (mapv (fn [id]
+                         (let [sym (ctx-gensym! ctx "cmp__")]
+                           (bind-local! ctx sym id)
+                           sym))
+                       args)
+        head (symbol "core" (name (some (fn [[k v]] (when (= v op-kw) k)) builtin-ops)))
+        tests (map (fn [i] (list head (nth arg-syms i) (nth arg-syms (inc i))))
+                   (range (dec (count args))))
+        chain-form (reduce (fn [acc t] (list 'if t acc false))
                            true
-                           (reverse pair-syms))
+                           (reverse tests))
         result (build-form chain-form ctx)]
     (pop-locals! ctx)
     result))
 
+(defn- generic-call-arity?
+  "True when a builtin op at this arity must be an ordinary call to its core
+   fn: an arity the op does not have, where the runtime raises the arity
+   error, and a comparison of one value, which is true but still evaluates
+   its argument (a lone :const true would let DCE drop an argument that
+   throws). Decided before any argument is built, so build-call builds each
+   argument exactly once."
+  [op-kw n]
+  (cond
+    (contains? binary-only-ops op-kw) (not= n 2)
+    (contains? unary-only-ops op-kw) (not= n 1)
+    (contains? comparison-ops op-kw) (= n 1)
+    :else false))
+
 (defn build-builtin-op [op-kw form ctx]
   ;; Builtin ops are binary (stack-effect 2→1). Fold n-ary calls.
   ;; Unary-only ops (:inc, :dec) take exactly one ref.
-  (let [args (build-args (rest form) ctx)]
-    (cond
-      (contains? binary-only-ops op-kw)
-      (if (= 2 (count args))
-        (ir/add-inst (ctx-fn ctx) (ctx-block ctx) op-kw [(nth args 0) (nth args 1)] nil)
-        (build-call form ctx))
-      (contains? unary-only-ops op-kw)
-      (if (= 1 (count args))
-        (ir/add-inst (ctx-fn ctx) (ctx-block ctx) op-kw [(nth args 0)] nil)
-        ;; Wrong-arity (inc) / (inc x y) — fall back to a generic call so
-        ;; the runtime arity-error surfaces normally.
-        (build-call form ctx))
-      ;; Zero args: the binary folds below all index args[0]/args[1], so an
-      ;; empty arg list (e.g. (+), (*), (-)) would nth out of bounds. Fall back
-      ;; to a generic call to the op's var — the runtime gives the right answer:
-      ;; (+) => 0, (*) => 1 identities; (-) (/) (< ) etc. => arity error.
-      (zero? (count args))
-      (build-call form ctx)
-      ;; Unary: (- x) → (sub 0 x); (/ x) → (div 1 x) [reciprocal];
-      ;; (+ x), (* x), comparisons → identity.
-      (= 1 (count args))
+  (if (generic-call-arity? op-kw (count (rest form)))
+    (build-call form ctx)
+    (let [args (build-args (rest form) ctx)]
       (cond
-        (= op-kw :sub)
-        (let [zero-id (add-inst! ctx (ctx-block ctx) :const [] 0)]
-          (add-inst! ctx (ctx-block ctx) :sub [zero-id (nth args 0)] nil))
-        (= op-kw :div)
-        (let [one-id (add-inst! ctx (ctx-block ctx) :const [] 1)]
-          (add-inst! ctx (ctx-block ctx) :div [one-id (nth args 0)] nil))
-        :else (nth args 0))
-      (= 2 (count args))
-      (add-inst! ctx (ctx-block ctx) op-kw args nil)
-      (contains? comparison-ops op-kw)
-      (build-comparison-chain op-kw args ctx)
-      :else
-      (fold-binary-chain op-kw args ctx))))
+        (or (contains? binary-only-ops op-kw) (contains? unary-only-ops op-kw))
+        (ir/add-inst (ctx-fn ctx) (ctx-block ctx) op-kw args nil)
+        ;; Zero args: the binary folds below all index args[0]/args[1], so an
+        ;; empty arg list (e.g. (+), (*), (-)) would nth out of bounds. Fall
+        ;; back to a generic call to the op's var — the runtime gives the right
+        ;; answer: (+) => 0, (*) => 1 identities; (-) (/) (< ) etc. => arity
+        ;; error. No argument was built, so nothing is built twice.
+        (zero? (count args))
+        (build-call form ctx)
+        ;; Unary: (- x) → (mul -1 x), not (sub 0 x), which turns 0.0 into
+        ;; 0.0 where negation gives -0.0; (/ x) → (div 1 x) [reciprocal];
+        ;; (+ x), (* x) → identity.
+        (= 1 (count args))
+        (cond
+          (= op-kw :sub)
+          (let [neg-one-id (add-inst! ctx (ctx-block ctx) :const [] -1)]
+            (add-inst! ctx (ctx-block ctx) :mul [neg-one-id (nth args 0)] nil))
+          (= op-kw :div)
+          (let [one-id (add-inst! ctx (ctx-block ctx) :const [] 1)]
+            (add-inst! ctx (ctx-block ctx) :div [one-id (nth args 0)] nil))
+          :else (nth args 0))
+        (= 2 (count args))
+        (add-inst! ctx (ctx-block ctx) op-kw args nil)
+        (contains? comparison-ops op-kw)
+        (build-comparison-chain op-kw args ctx)
+        :else
+        (fold-binary-chain op-kw args ctx)))))
 
 (defn build-call [form ctx]
   ;; Generic function call. Aux is the arity (Refs[0] is the fn value,
@@ -1078,6 +1089,11 @@
                         :load-var [] (resolve 'clojure.core/array-map))]
             (build-call-with-head fn-id pairs ctx)))))))
 
+(def ^:dynamic *try-region?*
+  "True while build-try builds one of its region closures. The closure is a
+   lowering device, not a source fn: a recur in it must not rebind to it."
+  false)
+
 (defn build-try [form ctx]
   "(try body… (catch [Class] e handler…) (finally fin…)) — guarded region.
 
@@ -1093,15 +1109,14 @@
         ;; Build the wrapper fn* forms with `apply list` (not `cons`): build-form
         ;; dispatches code lists via `list?`, and a cons-produced seq is not
         ;; list?, so a consed (fn* …) would be rejected as an unrecognized form.
-        body-fn   (apply list 'fn* [] body-forms)
-        body-id   (build-form body-fn ctx)
+        region    (fn [params forms]
+                    (binding [*try-region?* true]
+                      (build-form (apply list 'fn* params forms) ctx)))
+        body-id   (region [] body-forms)
         handler-id (when catch-clause
-                     (build-form (apply list 'fn* [(:binding catch-clause)]
-                                        (:body catch-clause))
-                                 ctx))
+                     (region [(:binding catch-clause)] (:body catch-clause)))
         finally-id (when finally-clause
-                     (build-form (apply list 'fn* [] (:body finally-clause))
-                                 ctx))
+                     (region [] (:body finally-clause)))
         refs (vec (concat [body-id]
                           (when handler-id [handler-id])
                           (when finally-id [finally-id])))
@@ -1448,7 +1463,10 @@
               ;; and it read an argument instead (nooga/let-go#638).
               (ir/add-terminator! f cur :recur-fn arg-ids (count arg-ids))
               TERMINATED))
-          (throw (ex-info "recur outside of loop or function" {:fn :build-recur :type (type form) :value form})))))))
+          (throw (ex-info (if (get @ctx :try-region?)
+                            "ir/build: recur is only allowed in tail position, not inside try"
+                            "recur outside of loop or function")
+                          {:fn :build-recur :type (type form) :value form})))))))
 
 ;; --- destructuring helpers ------------------------------------------------
 ;; Port of core.lg's destructure* / destructure-vector / destructure-map.
@@ -1632,11 +1650,16 @@
     form))
 
 (defn- build-inner-fn-template [name-sym args-vec body-forms capture-syms variadic?]
-  (let [inner     (ir/new-fn (str name-sym) (count args-vec) variadic?)
+  (let [try-region? *try-region?*
+        inner     (ir/new-fn (str name-sym) (count args-vec) variadic?)
         entry     (ir/entry-block inner)
         inner-ctx (new-context inner)]
     ;; Stash arg symbols so build-recur can emit :recur-fn at function level.
-    (reset! inner-ctx (assoc @inner-ctx :fn-arg-syms (vec args-vec)))
+    ;; A try region has no recursion point of its own, as in the default
+    ;; compiler, where a recur in try is not in tail position.
+    (reset! inner-ctx (if try-region?
+                        (assoc @inner-ctx :try-region? true)
+                        (assoc @inner-ctx :fn-arg-syms (vec args-vec))))
     (loop [i 0]
       (when (< i (count args-vec))
         (bind-local! inner-ctx (nth args-vec i)
@@ -1647,7 +1670,8 @@
         (bind-local! inner-ctx (nth capture-syms i)
                      (ir/add-inst inner entry :load-closed [] i))
         (recur (inc i))))
-    (let [last-val (build-body-result body-forms inner-ctx)
+    (let [last-val (binding [*try-region?* false]
+                     (build-body-result body-forms inner-ctx))
           final-blk (ctx-block inner-ctx)]
       (when-not (terminated? last-val)
         (add-terminator! inner-ctx final-blk :return

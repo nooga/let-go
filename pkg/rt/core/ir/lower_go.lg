@@ -718,7 +718,7 @@
          ;; sit adjacent to their invoke with only arithmetic between, so they keep the
          ;; inline re-emit. (A shared home for this rule across both backends is a sound
          ;; follow-up — kept per-backend here to close the divergence now.)
-(def ^:private ir-effectful-ops #{:call :tail-call :set-var :def})
+(def ^:private ir-effectful-ops #{:call :tail-call :set-var :def :try :dot})
 
 (defn- block-index-map [insts]
   (let [m (atom {})]
