@@ -44,25 +44,56 @@
     :quot :lt :lte :gt :gte :eq :inc :dec :bit-not})
 
 (def trapping-ops
-  "Value-pure ops that can still raise at runtime (e.g. :quot divide-by-zero).
-   They are CSE/LICM-eligible via pure-ops, but DCE must NOT delete an unused
-   one: removing it would drop a guaranteed trap. effect-free-inst? excludes
-   these so DCE keeps them; pure-inst? does not, so CSE/LICM still apply.
-   Verified: (let [x (quot 5 0)] :ok) => 'divide by zero', and an UNUSED
-   (quot 1 0) must keep trapping rather than be silently eliminated."
-  #{:quot})
+  "Value-pure ops that can raise at runtime. They are CSE-eligible via
+   pure-ops, but an unused one must stay (DCE) and one that might not have
+   run must not be hoisted (LICM): either would change whether the function
+   throws. Verified: an unused (quot 1 0) keeps its divide-by-zero, and an
+   unused (+ nil 1) or (+ Long/MAX_VALUE 1) keeps its throw, as in the
+   default compiler.
+   - :quot traps on a zero divisor.
+   - Checked arithmetic traps on overflow and on a non-number.
+   - Unchecked arithmetic and the bit ops trap on a non-number or a float.
+   Ordering comparisons trap only on a non-number; may-trap? clears them when
+   both operands are proven numbers. :eq never traps."
+  #{:quot :add :sub :mul :inc :dec
+    :unchecked-add :unchecked-sub :unchecked-mul
+    :bit-and :bit-or :bit-xor :bit-and-not :bit-not
+    :bit-shift-left :bit-shift-right :unsigned-bit-shift-right})
+
+(def ^:private ordering-ops #{:lt :lte :gt :gte})
+
+(defn proven-number?
+  "True when nid's value is a number on every path that reaches a use: a
+   numeric constant, or the result of an op that returns only numbers. A
+   param's inferred type is not proof: infer-arg-types types a param from the
+   ops that read it, and those ops are what would reject a non-number."
+  [f nid]
+  (let [op (ir/op nid f)]
+    (or (and (= op :const) (number? (ir/aux nid f)))
+        (contains? trapping-ops op))))
+
+(defn may-trap?
+  "True when evaluating nid could raise. Pure ops outside trapping-ops and
+   ordering-ops never raise; an ordering comparison raises only on a
+   non-number operand."
+  [f nid]
+  (let [op (ir/op nid f)]
+    (cond
+      (contains? trapping-ops op) true
+      (contains? ordering-ops op) (not (every? (fn [r] (proven-number? f r)) (ir/refs nid f)))
+      :else false)))
+
+(defn trapping-op?
+  "True when an op kind can raise whatever its operands; see may-trap? for
+   the per-Inst answer."
+  [op]
+  (contains? trapping-ops op))
 
 (defn pure-op?
   "True when an op kind is value-pure (CSE/LICM sense). May still trap; see
-   trapping-op? for the DCE-relevant distinction."
+   may-trap? for the DCE- and LICM-relevant distinction."
   [op]
   (contains? pure-ops op))
-
-(defn trapping-op?
-  "True when an op is value-pure but can raise, so DCE must not remove it
-   even with zero uses."
-  [op]
-  (contains? trapping-ops op))
 
 (def pure-terminator-ops
   "Terminator ops that are themselves side-effect-free (control flow /
@@ -531,14 +562,13 @@
    nobody consumes the read.
 
    The difference from pure-inst? is two branches: :load-var is true
-   unconditionally here (pure-inst? gates on stability), and trapping ops
-   (:quot) are NOT effect-free here (pure-inst? treats them as pure) — DCE
-   must keep an unused (quot _ 0) so its divide-by-zero trap survives."
+   unconditionally here (pure-inst? gates on stability), and an op that
+   may-trap? is NOT effect-free here (pure-inst? treats it as pure) — DCE
+   must keep an unused (quot _ 0) or (+ nil 1) so its throw survives."
   [f nid var-facts]
   (let [op (ir/op nid f)]
     (cond
-      (trapping-op? op) false
-      (pure-op? op) true
+      (pure-op? op) (not (may-trap? f nid))
       (= op :load-var) true
       (nil? var-facts) false
       (= op :call)     (pure-call? f nid var-facts)
