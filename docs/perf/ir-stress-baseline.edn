@@ -1,9 +1,9 @@
 {:failed 0
- :total 2596
- :passed 2596
- :captured "2026-09-27"
+ :total 5336
+ :passed 5336
+ :captured "2026-11-29"
  :how "LG_STRESS_PASSES=1 make ir-stress (corpus = every shipped/test/example .lg)"
  :note
- "ITER-0021 lowering-coverage ratchet. `make ir-stress-gate` fails when the\n  corpus failure count exceeds :failed — i.e. a form newly fails to lower to\n  native Go and falls back to bytecode / vm dispatch (a trampoline, not a\n  direct/native call). The ratchet only tightens: after a genuine coverage\n  gain (fewer failures), the baseline re-tightens and locks the improvement in.\n  NEVER loosens the gate after a coverage loss without human investigation —\n  it's always a real regression, and the gate's role is to prevent PR merges\n  from masking a regression.\n\n  Corpus is discovered from every shipped/test/example .lg, so upstream growth\n  moves :total. :failed stays 20 in already-known bucket classes; no new mode."
+ "ITER-0021 lowering-coverage ratchet. `make ir-stress-gate` fails when the\n  corpus failure count exceeds :failed — i.e. a form newly fails to lower to\n  native Go and falls back to bytecode / vm dispatch (a trampoline, not a\n  direct/native call). The ratchet only tightens: after a genuine coverage\n  gain (fewer failures), the baseline re-tightens and locks the improvement in.\n  NEVER loosens the gate after a coverage loss without human investigation —\n  it's always a real regression, and the gate's role is to prevent PR merges\n  from masking a regression.\n\n  Corpus is discovered from every shipped/test/example .lg, so upstream growth\n  moves :total. Every form lowers natively (:failed 0), so any failure is new.\n\n  The gate runs with LG_STRESS_STRICT_STRUCTURED=1: a fn that would lower only\n  through lower-go's goto+label emitter, because structurize could not recover\n  its loops, counts as a failure too. That was 54 fns before multi-arm loop\n  exits were structured.\n\n  A form scores :ok only through ir.coverage/classify-lower-go-result, which\n  names each success shape and classifies anything else loud, so an unknown\n  compile-form result can never pass as coverage. A multi-arity fn counts once\n  per arity, so :total counts fn bodies and a fn with one arity falling back\n  passes its other arities and fails the one under its own bucket."
  :buckets
  {}}

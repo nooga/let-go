@@ -61,3 +61,43 @@ loop, which is not the bottleneck.
    inlining.
 
 A win shows up as `lg-aot` time on `compute-bound.lg` dropping below `lg-bc`.
+
+# `*ir-compile*` on user code (`ir-compile.lg`)
+
+`ir-compile.lg` asks whether the bytecode IR path pays for itself: each kernel
+is a defn compiled by the default compiler and with `*ir-compile*`, and the
+script prints compile time and per-call time both ways, plus the number of calls
+after which the IR's run-time saving repays its extra compile time. It refuses
+to time a kernel whose two compilations disagree.
+
+```sh
+go run ./cmd/bench-baton bench --owner me -- build/lg docs/perf/microbench/ir-compile.lg
+```
+
+## Baseline (2026-11-28, Apple M-series, AC power, bench lane)
+
+Medians of interleaved runs, µs per call. "Before" is the IR path that
+dropped type errors (DCE removed unused arithmetic, LICM hoisted guarded or
+zero-trip arithmetic); "after" keeps an op that may raise in place; "sunk"
+adds emitting each single-use value at its use, as an operand tree (its own
+interleaved run, in which the default compiler measured ~551, ~629, ~524,
+~1671 and ~1297).
+
+| Kernel | default | IR before | IR after | IR sunk |
+|---|---|---|---|---|
+| `sum-squares` (tight loop) | ~550 | ~588 | ~578 | ~541 |
+| `invariant-scale` (hoistable `(+ a b)`) | ~630 | ~604 | ~694 | ~628 |
+| `dead-arith` (unused `(* a 7)`) | ~517 | ~424 | ~581 | ~529 |
+| `seq-closures` | ~1650 | ~1666 | ~1652 | ~1664 |
+| `try-branches` | ~1295 | ~1679 | ~1686 | ~1673 |
+
+Compile: ~25 µs per defn by default, 3–5.8 ms with `*ir-compile*`.
+
+**Finding:** the IR path does not pay for itself on these kernels. Before
+sinking, its loops ran about 6% slower than the default compiler's: each
+single-use value took its own stack slot and was copied back up for its user.
+With sinking its loops run about level with the default compiler. Over ten
+runs `sum-squares` was a median 1% faster, inside the run-to-run spread, and
+`dead-arith` 2% slower, so no kernel reliably repays the compile cost. `try`
+regions, built as closures, stay about 30% slower. The "before" wins came from
+the unsound DCE and LICM rewrites.

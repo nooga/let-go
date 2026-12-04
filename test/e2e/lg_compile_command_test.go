@@ -436,6 +436,36 @@ func TestLgCompileCommand(t *testing.T) {
 		}
 	})
 
+	// An unhinted shift count reads as int64 once a bit op types it, and Go
+	// panics on a negative signed shift count and rejects a negative constant
+	// one. The VM shifts by uint(count): a negative count shifts everything
+	// out, to 0, or -1 for a negative value shifted right.
+	t.Run("a negative shift count shifts everything out", func(t *testing.T) {
+		prog := filepath.Join(fix, "shifts.lg")
+		if err := os.WriteFile(prog, []byte(`(ns shifts)
+(defn shl [n] (bit-shift-left 1 n))
+(defn shr [n] (bit-shift-right -8 n))
+(defn shl-const [x] (bit-shift-left x -1))
+(defn shr-const [x] (bit-shift-right x -1))
+(defn -main []
+  (prn (shl -1) (shr -1) (shl 3) (shr 1) (shl-const 5) (shr-const -5) (shr-const 5)))
+(when-not *compiling-aot* (-main))
+`), 0644); err != nil {
+			t.Fatal(err)
+		}
+		exe := filepath.Join(t.TempDir(), "shifts.native")
+		if out, err := runCmd(ctx, t, bin, fix, []string{"compile", "-o", exe, prog}, env...); err != nil {
+			t.Fatalf("lg compile: %v\n%s", err, out)
+		}
+		stdout, stderr, exit, err := runNativeEntryBinary(ctx, exe)
+		if err != nil || exit != 0 {
+			t.Fatalf("run: err=%v exit=%d stdout=%q stderr=%q", err, exit, stdout, stderr)
+		}
+		if want := "0 -1 8 -4 0 -1 0\n"; string(stdout) != want {
+			t.Fatalf("stdout %q, want %q; stderr=%q", stdout, want, stderr)
+		}
+	})
+
 	t.Run("a program without an entry fails", func(t *testing.T) {
 		out, err := runCmd(ctx, t, bin, fix, []string{"compile", lib}, env...)
 		if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 1 {
