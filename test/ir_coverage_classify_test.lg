@@ -28,3 +28,15 @@
   (testing "a strict-structured refusal buckets once, whatever the fn"
     (is (= :lower-go/goto-cfg
            (cov/classify-error (ex-info "strict-structured: refusing goto-CFG lowering of flag (structurize fallbacks=1)" {}))))))
+
+(deftest bytecode-lowering-structural-buckets
+  (testing "a junk-below mismatch folds into one bucket, whatever the block and counts"
+    (is (= :lower/junk-below-mismatch
+           (cov/classify-error (ex-info "ir/lower: junk-below mismatch for block 3 (2 vs 0); unsupported shape" {}))))
+    (is (= :lower/junk-below-mismatch
+           (cov/classify-error "ir/lower: junk-below mismatch for block 99 (5 vs 0); unsupported shape"))))
+  (testing "legalize's refusals bucket as a non-dominating use"
+    (is (= :legalize/non-dominating-use
+           (cov/classify-error (ex-info "legalize-for-stack!: threaded a value into the entry block (non-dominating use)" {}))))
+    (is (= :legalize/non-dominating-use
+           (cov/classify-error "legalize-fn!: threading left a far operand (non-dominating use?)")))))
