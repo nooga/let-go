@@ -479,6 +479,8 @@ func RemoveNS(name string) {
 	nsMu.Lock()
 	delete(nsRegistry, canonical)
 	delete(nsNeedsLoad, canonical)
+	delete(bundleTable, canonical)
+	delete(nsReferredOnly, canonical)
 	nsMu.Unlock()
 }
 
@@ -518,11 +520,16 @@ func RequireNS(name string) (*vm.Namespace, error) {
 	loadErr := nsLoadErrors[canonical]
 	nsMu.RUnlock()
 
-	if nsLoader != nil && needsLoad {
+	inBundle := bundleTableHas(canonical)
+	if needsLoad && (nsLoader != nil || inBundle) {
 		// Loader is configured but namespace still needs loading (load failed).
-		// Back out the placeholder registration so retry is clean.
+		// Back out the placeholder registration so retry is clean. A bundle's
+		// namespace keeps its registration: the bundle's code refers to the
+		// vars in it.
 		nsMu.Lock()
-		delete(nsRegistry, canonical)
+		if !inBundle {
+			delete(nsRegistry, canonical)
+		}
 		delete(nsLoadErrors, canonical)
 		nsMu.Unlock()
 		if loadErr != nil {
@@ -549,6 +556,7 @@ func RegisterNS(namespace *vm.Namespace) *vm.Namespace {
 
 	nsMu.Lock()
 	nsRegistry[resolveNSAlias(namespace.Name())] = namespace
+	delete(nsReferredOnly, resolveNSAlias(namespace.Name()))
 	nsMu.Unlock()
 
 	return namespace
@@ -625,6 +633,38 @@ func DefNSBare(name string) *vm.Namespace {
 
 	return ns
 }
+
+// nsReferredOnly holds the namespaces decoded code created only by referring
+// to them: registered so their vars have a home, but never run. load-bundle
+// counts them as not loaded, so a later bundle that holds one still runs it.
+// An in-ns, a loader, or an explicit registration defines the namespace and
+// drops it from the set. Guarded by nsMu.
+var nsReferredOnly = map[string]bool{}
+
+// defNSReferred is DefNSBare for a namespace decoded code refers to: one it
+// creates is recorded as referred only.
+func defNSReferred(name string) *vm.Namespace {
+	name = resolveNSAlias(name)
+	nsMu.RLock()
+	e := nsRegistry[name]
+	nsMu.RUnlock()
+	if e != nil {
+		return e
+	}
+	ns := DefNSBare(name)
+	nsMu.Lock()
+	nsReferredOnly[name] = true
+	nsMu.Unlock()
+	return ns
+}
+
+// markNSDefined records that something ran name's definition.
+func markNSDefined(name string) {
+	nsMu.Lock()
+	delete(nsReferredOnly, resolveNSAlias(name))
+	nsMu.Unlock()
+}
+
 func LookupOrRegisterNS(name string) *vm.Namespace {
 	nsMu.RLock()
 	e := nsRegistry[name]
@@ -634,6 +674,25 @@ func LookupOrRegisterNS(name string) *vm.Namespace {
 	// If namespace exists and doesn't need loading, return it
 	if e != nil && !needsLoad {
 		return e
+	}
+
+	// A namespace a loaded bundle left deferred runs from that bundle, before
+	// and regardless of any loader.
+	if needsLoad && bundleTableHas(name) {
+		loadedNS, _, loadErr := loadFromBundleTable(name)
+		nsMu.Lock()
+		if loadErr == nil {
+			delete(nsLoadErrors, name)
+		} else {
+			nsLoadErrors[name] = loadErr
+		}
+		nsMu.Unlock()
+		if loadedNS != nil {
+			return loadedNS
+		}
+		if loadErr != nil {
+			return DefNSBare(name)
+		}
 	}
 
 	// Try to load if: (a) namespace exists but needs loading, or (b) loader is configured
@@ -661,6 +720,7 @@ func LookupOrRegisterNS(name string) *vm.Namespace {
 		if loadedNS != nil {
 			nsMu.Lock()
 			nsRegistry[name] = loadedNS
+			delete(nsReferredOnly, name)
 			nsMu.Unlock()
 			// The load re-ran the namespace's bootstrap Lisp defs, which
 			// overwrite any generated native adapters Def'd at init
@@ -2557,6 +2617,7 @@ func installLangNS() {
 			return vm.NIL, fmt.Errorf("in-ns expected Symbol")
 		}
 		nns := LookupOrRegisterNSNoLoad(string(sym.(vm.Symbol)))
+		markNSDefined(nns.Name())
 		// Switch the current namespace thread-locally when *ns* is dynamically
 		// bound on this context (a load/eval frame or a future), matching
 		// Clojure's (set! *ns* ...) — so concurrent threads don't stomp each
@@ -4739,6 +4800,7 @@ func installLangNS() {
 	lgCore.Def("base64-decode", b64decodef)
 	lgCore.Def("base64url-encode", b64urlencodef)
 	lgCore.Def("base64url-decode", b64urldecodef)
+	installLoadBundle(lgCore)
 
 	// let-go.types: focused home for lg-specific type predicates (visible, but
 	// not part of the portable Clojure surface). The .lg-defined ones (range?)

@@ -1,0 +1,98 @@
+;; Does *ir-compile* pay for itself on user code?
+;;
+;; Each kernel is a defn compiled two ways, by the default compiler and with
+;; *ir-compile* bound, then called with the same arguments. For each it prints
+;; the compile time and the per-call run time both ways, and the number of
+;; calls after which the IR path's run-time saving repays its extra compile
+;; time. A break-even of "never" means the IR-compiled kernel is no faster.
+;;
+;; Run: build/lg docs/perf/microbench/ir-compile.lg
+;; Timings are medians of REPS samples; run it on a quiet machine (bench-baton
+;; bench lane) and compare two builds interleaved, never one run.
+(require 'ir.passes.pipeline)
+
+(def ^:private reps 7)
+
+;; [name defn-form call-args calls-per-sample]
+(def ^:private kernels
+  [;; Tight numeric loop: the IR's constant folding and native ops.
+   ['sum-squares
+    '(defn sum-squares [n]
+       (loop [i 0 acc 0]
+         (if (< i n) (recur (inc i) (+ acc (* i i))) acc)))
+    [10000] 20]
+   ;; Loop-invariant arithmetic on params after the exit test: what LICM
+   ;; hoisted before it learned that arithmetic may raise.
+   ['invariant-scale
+    '(defn invariant-scale [n a b]
+       (loop [i 0 acc 0]
+         (if (< i n) (recur (inc i) (+ acc (* (+ a b) i))) acc)))
+    [10000 3 4] 20]
+   ;; Dead arithmetic on params, which DCE no longer removes.
+   ['dead-arith
+    '(defn dead-arith [n a]
+       (loop [i 0 acc 0]
+         (if (< i n)
+           (let [unused (* a 7)] (recur (inc i) (+ acc i)))
+           acc)))
+    [10000 5] 20]
+   ;; Seq work through closures: mostly calls into core.
+   ['seq-closures
+    '(defn seq-closures [n k]
+       (reduce + 0 (map (fn [x] (* x k)) (filter even? (range n)))))
+    [5000 3] 20]
+   ;; Branchy scalar code with a try region in the body.
+   ['try-branches
+    '(defn try-branches [n]
+       (loop [i 0 acc 0]
+         (if (< i n)
+           (recur (inc i)
+                  (+ acc (try (if (even? i) (quot i 2) (- i))
+                              (catch e 0))))
+           acc)))
+    [5000] 20]])
+
+(defn- median [xs]
+  (let [v (vec (sort xs))] (nth v (quot (count v) 2))))
+
+(defn- now [] (System/nanoTime))
+
+(defn- compile-ns
+  "Median wall time of evaluating form with *ir-compile* bound to ir?."
+  [ir? form]
+  (median (for [_ (range reps)]
+            (let [t0 (now)]
+              (binding [*ir-compile* ir?] (eval form))
+              (- (now) t0)))))
+
+(defn- run-ns
+  "Median per-call wall time of the fn form defines, compiled with ir?."
+  [ir? form args calls]
+  (binding [*ir-compile* ir?] (eval form))
+  (let [f (deref (resolve (second form)))]
+    (dotimes [_ calls] (apply f args))
+    (median (for [_ (range reps)]
+              (let [t0 (now)]
+                (dotimes [_ calls] (apply f args))
+                (quot (- (now) t0) calls))))))
+
+(defn- fmt-us [ns] (format "%.1f" (/ ns 1000.0)))
+
+(defn- results-agree? [form args]
+  (let [run (fn [ir?] (binding [*ir-compile* ir?] (eval form))
+              (apply (deref (resolve (second form))) args))]
+    (= (pr-str (run false)) (pr-str (run true)))))
+
+(println "kernel            compile-us(def ir)   call-us(def ir)   break-even-calls")
+(doseq [[name form args calls] kernels]
+  (when-not (results-agree? form args)
+    (throw (ex-info (str name ": the two compilers disagree") {:kernel name})))
+  (let [cd (compile-ns false form) ci (compile-ns true form)
+        rd (run-ns false form args calls) ri (run-ns true form args calls)
+        saving (- rd ri)
+        extra (- ci cd)]
+    (println (format "%-17s %9s %9s %9s %9s   %s"
+                     (str name) (fmt-us cd) (fmt-us ci) (fmt-us rd) (fmt-us ri)
+                     (cond (<= extra 0) "0"
+                           (<= saving 0) "never"
+                           :else (str (long (Math/ceil (/ extra saving)))))))))
