@@ -503,7 +503,7 @@ func installAsyncNS() {
 
 	// pipe — take from src, put on dst, close dst when src closes
 	// (pipe src dst) or (pipe src dst close?)
-	pipe, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) {
+	pipe := vm.NewCtxNativeFn("pipe", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
 		if len(vs) < 2 || len(vs) > 3 {
 			return vm.NIL, fmt.Errorf("pipe expects 2-3 args")
 		}
@@ -519,7 +519,7 @@ func installAsyncNS() {
 		if len(vs) == 3 {
 			shouldClose = vm.IsTruthy(vs[2])
 		}
-		vm.Goroutines.Go(func(ctx context.Context) {
+		ec.Scope().Go(func(ctx context.Context) {
 			for {
 				v, ok, live := ctxRecv(ctx, src)
 				if !live {
@@ -541,7 +541,7 @@ func installAsyncNS() {
 
 	// onto-chan! — put all items from coll onto ch, then close
 	// (onto-chan! ch coll) or (onto-chan! ch coll close?)
-	ontoChan, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) {
+	ontoChan := vm.NewCtxNativeFn("onto-chan!", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
 		if len(vs) < 2 || len(vs) > 3 {
 			return vm.NIL, fmt.Errorf("onto-chan! expects 2-3 args")
 		}
@@ -557,7 +557,7 @@ func installAsyncNS() {
 		if !ok {
 			return vm.NIL, fmt.Errorf("onto-chan! expected Sequable")
 		}
-		vm.Goroutines.Go(func(ctx context.Context) {
+		ec.Scope().Go(func(ctx context.Context) {
 			for s := seq.Seq(); s != nil; s = s.Next() {
 				if !ctxSend(ctx, ch, s.First()) {
 					return
@@ -572,7 +572,7 @@ func installAsyncNS() {
 
 	// merge — take from multiple channels, put onto one output channel
 	// (merge chs) or (merge chs buf-size)
-	mergef, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) {
+	mergef := vm.NewCtxNativeFn("merge", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
 		if len(vs) < 1 || len(vs) > 2 {
 			return vm.NIL, fmt.Errorf("merge expects 1-2 args")
 		}
@@ -587,17 +587,16 @@ func installAsyncNS() {
 			}
 		}
 		out := make(vm.Chan, bufSize)
-		// Count channels and start goroutines
-		done := make(chan struct{})
-		count := 0
+		var wg sync.WaitGroup
 		for s := seq.Seq(); s != nil; s = s.Next() {
 			ch, ok := s.First().(vm.Chan)
 			if !ok {
 				continue
 			}
-			count++
+			wg.Add(1)
 			c := ch
-			vm.Goroutines.Go(func(ctx context.Context) {
+			ec.Scope().Go(func(ctx context.Context) {
+				defer wg.Done()
 				for {
 					v, ok, live := ctxRecv(ctx, c)
 					if !live {
@@ -610,21 +609,12 @@ func installAsyncNS() {
 						return
 					}
 				}
-				select {
-				case done <- struct{}{}:
-				case <-ctx.Done():
-				}
 			})
 		}
-		// Close output when all inputs are done
-		vm.Goroutines.Go(func(ctx context.Context) {
-			for range count {
-				select {
-				case <-done:
-				case <-ctx.Done():
-					return
-				}
-			}
+		// Close output once every input worker has exited, whether its input
+		// closed or the scope was cancelled.
+		ec.Scope().Go(func(context.Context) {
+			wg.Wait()
 			close(out)
 		})
 		return out, nil
@@ -647,7 +637,8 @@ func installAsyncNS() {
 		out := make(vm.Chan, 1)
 		// Convey the caller's bindings into the loop goroutine (like future).
 		childEc := ec.Child()
-		vm.Goroutines.Go(func(ctx context.Context) {
+		ec.Scope().Go(func(ctx context.Context) {
+			defer close(out)
 			acc := init
 			for {
 				v, ok, live := ctxRecv(ctx, ch)
@@ -664,13 +655,12 @@ func installAsyncNS() {
 				acc = result
 			}
 			out <- acc // out is buffered (cap 1); never blocks
-			close(out)
 		})
 		return out, nil
 	})
 
 	// into — async into: (async/into coll ch) → channel with result
-	intof, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) {
+	intof := vm.NewCtxNativeFn("into", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
 		if len(vs) != 2 {
 			return vm.NIL, fmt.Errorf("async/into expects 2 args")
 		}
@@ -680,7 +670,8 @@ func installAsyncNS() {
 			return vm.NIL, fmt.Errorf("async/into expected Chan")
 		}
 		out := make(vm.Chan, 1)
-		vm.Goroutines.Go(func(ctx context.Context) {
+		ec.Scope().Go(func(ctx context.Context) {
+			defer close(out)
 			acc := coll
 			for {
 				v, ok, live := ctxRecv(ctx, ch)
@@ -695,13 +686,12 @@ func installAsyncNS() {
 				}
 			}
 			out <- acc // out is buffered (cap 1); never blocks
-			close(out)
 		})
 		return out, nil
 	})
 
 	// to-chan! — create a channel with items from coll
-	toChan, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) {
+	toChan := vm.NewCtxNativeFn("to-chan!", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
 		if len(vs) != 1 {
 			return vm.NIL, fmt.Errorf("to-chan! expects 1 arg")
 		}
@@ -710,13 +700,13 @@ func installAsyncNS() {
 			return vm.NIL, fmt.Errorf("to-chan! expected Sequable")
 		}
 		ch := make(vm.Chan)
-		vm.Goroutines.Go(func(ctx context.Context) {
+		ec.Scope().Go(func(ctx context.Context) {
+			defer close(ch)
 			for s := seq.Seq(); s != nil; s = s.Next() {
 				if !ctxSend(ctx, ch, s.First()) {
 					return
 				}
 			}
-			close(ch)
 		})
 		return ch, nil
 	})
@@ -908,7 +898,7 @@ func installAsyncNS() {
 	})
 
 	// mult — create a mult (broadcast) from a source channel
-	multf, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) {
+	multf := vm.NewCtxNativeFn("mult", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
 		if len(vs) != 1 {
 			return vm.NIL, fmt.Errorf("mult expects 1 arg")
 		}
@@ -917,7 +907,7 @@ func installAsyncNS() {
 			return vm.NIL, fmt.Errorf("mult expected Chan")
 		}
 		m := &Mult{src: src, taps: make(map[vm.Chan]bool)}
-		vm.Goroutines.Go(func(ctx context.Context) {
+		ec.Scope().Go(func(ctx context.Context) {
 			for {
 				v, ok, live := ctxRecv(ctx, src)
 				if !live {
@@ -1034,7 +1024,7 @@ func installAsyncNS() {
 		p := &Pub{src: src, topicFn: topicFn, subs: make(map[any]vm.Chan)}
 		// Convey the caller's bindings into the loop goroutine (like future).
 		childEc := ec.Child()
-		vm.Goroutines.Go(func(ctx context.Context) {
+		ec.Scope().Go(func(ctx context.Context) {
 			for {
 				v, ok, live := ctxRecv(ctx, src)
 				if !live {
@@ -1128,7 +1118,9 @@ func installAsyncNS() {
 		falseCh := make(vm.Chan)
 		// Convey the caller's bindings into the loop goroutine (like future).
 		childEc := ec.Child()
-		vm.Goroutines.Go(func(ctx context.Context) {
+		ec.Scope().Go(func(ctx context.Context) {
+			defer close(falseCh)
+			defer close(trueCh)
 			for {
 				v, ok, live := ctxRecv(ctx, src)
 				if !live {
@@ -1148,8 +1140,6 @@ func installAsyncNS() {
 					}
 				}
 			}
-			close(trueCh)
-			close(falseCh)
 		})
 		return vm.NewArrayVector([]vm.Value{trueCh, falseCh}), nil
 	})
@@ -1178,7 +1168,8 @@ func installAsyncNS() {
 		out := make(vm.Chan)
 		// Convey the caller's bindings into the loop goroutine (like future).
 		childEc := ec.Child()
-		vm.Goroutines.Go(func(ctx context.Context) {
+		ec.Scope().Go(func(ctx context.Context) {
+			defer close(out)
 			for {
 				args := make([]vm.Value, len(chs))
 				allOk := true
@@ -1204,13 +1195,12 @@ func installAsyncNS() {
 					return
 				}
 			}
-			close(out)
 		})
 		return out, nil
 	})
 
 	// async/take — take n values from ch, put on new channel
-	takef, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) {
+	takef := vm.NewCtxNativeFn("take", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
 		if len(vs) != 2 {
 			return vm.NIL, fmt.Errorf("async/take expects 2 args (n, ch)")
 		}
@@ -1223,7 +1213,8 @@ func installAsyncNS() {
 			return vm.NIL, fmt.Errorf("async/take expected Chan")
 		}
 		out := make(vm.Chan)
-		vm.Goroutines.Go(func(ctx context.Context) {
+		ec.Scope().Go(func(ctx context.Context) {
+			defer close(out)
 			count := int(n)
 			for range count {
 				v, ok, live := ctxRecv(ctx, ch)
@@ -1237,7 +1228,6 @@ func installAsyncNS() {
 					return
 				}
 			}
-			close(out)
 		})
 		return out, nil
 	})
