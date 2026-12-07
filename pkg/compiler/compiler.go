@@ -389,7 +389,7 @@ func omitTopLevelEntryCall(form vm.Value, entry entryFrameCall) (vm.Value, bool)
 // isEntryCall reports whether lst, headed by head, calls the entry directly
 // or through apply.
 func isEntryCall(lst *vm.List, head vm.Symbol, entry entryFrameCall) bool {
-	if entry.names(head) {
+	if entry.matches(head) {
 		return true
 	}
 	if head != "apply" && head != "clojure.core/apply" {
@@ -400,10 +400,10 @@ func isEntryCall(lst *vm.List, head vm.Symbol, entry entryFrameCall) bool {
 		return false
 	}
 	f, ok := parts[1].(vm.Symbol)
-	return ok && entry.names(f)
+	return ok && entry.matches(f)
 }
 
-func (e entryFrameCall) names(s vm.Symbol) bool {
+func (e entryFrameCall) matches(s vm.Symbol) bool {
 	return string(s) == e.name || string(s) == e.namespace+"/"+e.name
 }
 
