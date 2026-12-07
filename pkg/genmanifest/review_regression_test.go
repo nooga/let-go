@@ -134,24 +134,17 @@ func TestCheckRejectsStaleDependencyManifestInputs(t *testing.T) {
 	if err := os.Remove(filepath.Join(root, "generated.txt")); err != nil {
 		t.Fatal(err)
 	}
-	digest, err := Compute(root)
-	if err != nil {
-		t.Fatalf("compute generated.sums digest: %v", err)
-	}
-	if err := Write(root, digest); err != nil {
-		t.Fatalf("write generated.sums: %v", err)
-	}
 	if _, err := os.Stat(filepath.Join(root, "generated.txt")); !os.IsNotExist(err) {
 		t.Fatalf("fixture must omit generated output, got err=%v", err)
 	}
 	// Check proves input provenance only; output readiness is the separate
 	// StaleOutputs/-needs-generation contract and must not make clean checkouts fail.
-	if result, err := Check(root); err != nil || !result.Fresh {
-		t.Fatalf("fresh fixture rejected: result=%+v err=%v", result, err)
+	if err := Check(root); err != nil {
+		t.Fatalf("fresh fixture rejected: %v", err)
 	}
 
 	writeFixtureFile(t, root, "input.txt", "changed without regeneration\n")
-	if result, err := Check(root); err == nil {
-		t.Fatalf("stale dependency input accepted: result=%+v", result)
+	if err := Check(root); err == nil {
+		t.Fatal("stale dependency input accepted")
 	}
 }

@@ -76,7 +76,6 @@ var tagConfigs = []string{"", "gogen_ir"}
 var pathTriggers = []string{
 	// Freshness manifests for the generated artifacts. Not embedded by any
 	// package, but a change to them means the artifacts were regenerated.
-	"pkg/rt/generated.sums",
 	"pkg/rt/generated.manifest",
 
 	// The module graph and the toolchain both change generated code beneath

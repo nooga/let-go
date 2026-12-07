@@ -194,9 +194,9 @@ say so in the PR rather than shipping a lossy rewrite.
   it can expose a second in the same block, so re-run the linter after a sweep
   rather than trusting one pass.
 - **Editing a comment in a `.lg` file that `pkg/rt/generated.manifest` lists
-  changes generated artifacts.** The manifest digests its source inputs and
-  `generated.sums` digests the manifest, so a comment-only edit to one needs
-  `make generate`, and both files are committed. Being git-tracked is not the
+  changes generated artifacts.** The manifest records a hash of each source
+  input, so a comment-only edit to one needs `make generate`, and the manifest
+  is committed. Being git-tracked is not the
   test — most `.lg` files under `pkg/` are inputs, while `scripts/lint.lg` and
   `cmd/lginterop/lginterop.lg` are not. Grep the manifest for the path. The compiled outputs are
   byte-identical — comments never reach the reader's form tree, which is also

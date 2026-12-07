@@ -105,8 +105,7 @@ func TestSweepPrunesDeclaredDirectoryOutputsBeforeOpeningFiles(t *testing.T) {
 // dependency manifest reads — every edge's input, at its real relative path —
 // so the write-path tests exercise WriteDepManifest/StaleOutputs against a
 // private tree instead of rewriting the tracked pkg/rt/generated.manifest
-// (which would invalidate generated.sums and fail TestGeneratedArtifactsAreFresh
-// when the package runs). Only inputs are needed: WriteDepManifest hashes edge
+// (which would fail TestGeneratedArtifactsAreFresh when the package runs). Only inputs are needed: WriteDepManifest hashes edge
 // inputs, never outputs. Placeholder outputs are created so output-existence
 // checks pass during staleness tests.
 func isolatedRepoCopy(t *testing.T) string {
@@ -457,9 +456,8 @@ func TestStaleOutputsDetectsTornLoweredTree(t *testing.T) {
 
 // generated.manifest has no merge driver and is one sorted record per line, so a
 // clean text merge can land both sides' record for a single edge. The parse must
-// refuse that, and Compute with it — Compute is the path scripts/git-merge-sums.sh
-// calls, so a duplicated edge would otherwise mint a digest over a manifest that
-// records two hashes for one input.
+// refuse that, and so must Check, or the freshness gate would accept a manifest
+// that records two hashes for one input.
 func TestDepManifestRejectsDuplicateEdge(t *testing.T) {
 	root := isolatedRepoCopy(t)
 	if err := WriteDepManifest(root); err != nil {
@@ -486,8 +484,8 @@ func TestDepManifestRejectsDuplicateEdge(t *testing.T) {
 	if _, err := ReadDepManifest(root); err == nil {
 		t.Fatal("ReadDepManifest accepted a duplicated edge")
 	}
-	if _, err := Compute(root); err == nil {
-		t.Fatal("Compute digested a manifest carrying a duplicated edge")
+	if err := Check(root); err == nil {
+		t.Fatal("Check accepted a manifest carrying a duplicated edge")
 	}
 }
 

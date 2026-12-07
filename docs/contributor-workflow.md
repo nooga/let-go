@@ -35,17 +35,17 @@ git submodule update --init   # once, for TestClojureTestSuite (test/clojure-tes
 
 Local hooks mirroring CI: `prek install --install-hooks --hook-type pre-commit
 --hook-type pre-push` (or classic `pre-commit install ...`) from
-`.pre-commit-config.yaml`. `make install-hooks` registers the git merge drivers
-for `core_compiled.lgb` and `generated.sums`, which otherwise conflict on every
-rebase that touches `.lg` sources.
+`.pre-commit-config.yaml`. `make install-hooks` registers the git merge driver
+for `core_compiled.lgb`, which otherwise conflicts on every rebase that touches
+`.lg` sources.
 
 ## Generated artifacts
 
 Editing `pkg/rt/core/**/*.lg`, the IR tables `pkg/ir/ir_*.lg`, or a
 `//lg:native` marker changes nothing until `make generate` runs: the runtime
 loads `pkg/rt/core_compiled.lgb`, the generated IR op, bridge, and data tables,
-and the `zz_primitives_generated.go` registrars instead of the source, and `pkg/rt/generated.sums` is the content
-digest that decides freshness. Those files are committed. The Go-lowered tree,
+and the `zz_primitives_generated.go` registrars instead of the source, and `pkg/rt/generated.manifest` records the
+input hashes that decide freshness. Those files are committed. The Go-lowered tree,
 `pkg/rt/core_go_lowered/` (linked under `-tags gogen_ir`), is gitignored:
 `make generate` and `make check-generated` rebuild it locally, and its
 self-lower is not deterministic, so it is never committed. Never hand-edit a
