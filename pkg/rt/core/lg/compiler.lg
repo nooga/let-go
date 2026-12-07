@@ -278,11 +278,14 @@
                   fn-rec (ir.passes.entry-frame/lookup-entry-fn
                            (when result (:fns result))
                            (:entry entry-spec))
-                  ;; Stamp the owning source namespace so VM fallback resolves
-                  ;; LookupNS(ns).LookupLocal(name) rather than scanning the registry.
+                  ;; Stamp the namespace the entry runs in, so VM fallback resolves
+                  ;; LookupNS(ns).LookupLocal(name) rather than scanning the registry,
+                  ;; and the bytecode leaves out the entry call (#1072). A file with
+                  ;; no ns form runs in user; its ys-<stem> name only names the Go
+                  ;; package.
                   entry  (assoc (ir.passes.entry-frame/analyze-entry
                                   (:entry entry-spec) {:fn fn-rec})
-                                :ns (str (:nsn entry-spec)))]
+                                :ns (str (or (:ns-sym entry-spec) 'user)))]
               (when entry-frame?
                 (emit-frame! out-dir specs results entry-spec entry))
               (println (ir.passes.entry-frame/entry-summary-line n-funcs entry))

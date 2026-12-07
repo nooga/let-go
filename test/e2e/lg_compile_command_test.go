@@ -84,6 +84,32 @@ func TestLgCompileCommand(t *testing.T) {
 		}
 	})
 
+	// A file with no ns form runs in user, although its Go package is named
+	// ys-<stem>. The binary must still leave its top-level call to the entry
+	// out of the bytecode and call the entry once natively (#1072).
+	t.Run("a file with no ns form runs its entry once", func(t *testing.T) {
+		noNS := filepath.Join(fix, "nonsapp.lg")
+		if err := os.WriteFile(noNS, []byte(`(require '[libx.core :as lib])
+(defn -main [& _] (println (lib/helper 1)))
+(-main)
+`), 0644); err != nil {
+			t.Fatal(err)
+		}
+		exe := filepath.Join(t.TempDir(), "nonsapp.native")
+		if out, err := runCmd(ctx, t, bin, fix,
+			[]string{"compile", "-o", exe, "-work", t.TempDir(), lib, noNS}, env...); err != nil {
+			t.Fatalf("lg compile: %v\n%s", err, out)
+		}
+		stdout, stderr, exit, err := runNativeEntryBinary(ctx, exe)
+		if err != nil || exit != 0 {
+			t.Fatalf("run: err=%v exit=%d stdout=%q stderr=%q", err, exit, stdout, stderr)
+		}
+		want := []byte("libx: runtime init ran\n42\n")
+		if !bytes.Equal(stdout, want) {
+			t.Fatalf("stdout %q, want %q; stderr=%q", stdout, want, stderr)
+		}
+	})
+
 	// -lowered-core lowers let-go's own core into the generated module and
 	// links it. The program reports how a core function prints: a lowered one
 	// is a native fn, and it has to give the VM's answers.
