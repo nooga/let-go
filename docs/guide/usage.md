@@ -125,10 +125,10 @@ It lowers what a native `lg compile` would: the files you name, or with
 `-work` and `-module` choose the build directory as they do there, and
 `-import` needs `-module`. The `lg -w` flags `-w-shell`, `-w-wasm`,
 `-w-host-eval` and `-w-audio` pass through to the page. The program needs a
-`-main` or `main` in a file that starts with an `ns` form, and keeps
-`(when-not *compiling-aot* (-main))` at top level, as for a native build: the
-page loads the program, installs the lowered functions, and then calls
-`-main` itself.
+`-main` or `main` in a file that starts with an `ns` form, and calls it at top
+level as a native build does ([Compile-time vars](#compile-time-vars) lists
+the spellings): the page loads the program, installs the lowered functions,
+and then calls `-main` itself.
 
 Lowered functions call each other directly, so redefining one (with
 `with-redefs`, or through `-w-host-eval`) changes what VM code sees and not
