@@ -512,3 +512,36 @@ func TestTinyGoBuildEnv(t *testing.T) {
 		})
 	}
 }
+
+// preparedWasmBuild clears the hand-off variables once it reads them, so the
+// go build lg -w runs never sees them, and accepts only a directory holding
+// what lg compile writes there: go.mod, or the marker in a caller's module.
+func TestPreparedWasmBuildClearsTheHandOff(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(preparedDirEnv, dir)
+	t.Setenv(preparedModuleEnv, "")
+	if _, err := preparedWasmBuild("", "app/-main"); err == nil || !strings.Contains(err.Error(), "has no go.mod") {
+		t.Fatalf("unprepared dir: got %v, want a no go.mod error", err)
+	}
+	if os.Getenv(preparedDirEnv) != "" || os.Getenv(preparedModuleEnv) != "" {
+		t.Fatal("the hand-off variables are still set after an error")
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module m\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(preparedDirEnv, dir)
+	p, err := preparedWasmBuild("", "app/-main")
+	if err != nil || p == nil || p.dir != dir || p.callerModule {
+		t.Fatalf("prepared dir: got %+v, %v", p, err)
+	}
+	if os.Getenv(preparedDirEnv) != "" {
+		t.Fatal("the hand-off variable is still set after a prepared build")
+	}
+
+	t.Setenv(preparedDirEnv, dir)
+	t.Setenv(preparedModuleEnv, "1")
+	if _, err := preparedWasmBuild("", "app/-main"); err == nil || !strings.Contains(err.Error(), generatedMarker) {
+		t.Fatalf("caller module without the marker: got %v", err)
+	}
+}
