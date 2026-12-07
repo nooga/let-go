@@ -692,6 +692,16 @@
                     ;; without clobbering loaded vars (map/filter/...).
                     (when-let [decl-names (seq (remove (fn [nm] (some? (resolve nm))) names))]
                       (try (eval (cons 'declare decl-names)) (catch e nil)))
+                    ;; The segment's own deftype and protocol registries, bound
+                    ;; as lower-ns-to-go binds them, so a fixture lowers as it
+                    ;; does in its namespace. Bound outside try-ir-timed: its
+                    ;; future* inherits the spawning context's bindings.
+                    (ir.passes.pipeline/call-with-decl-registries
+                     (try (ir.passes.pipeline/decl-registries forms)
+                          (catch e
+                            (println (str "WARNING: " path ": declaration capture failed, lowering without its registries: " e))
+                            {}))
+                     (fn []
                     ;; A multi-arity fn on the Go path classifies per arity
                     ;; (a vector): each arity is its own row, so a partial
                     ;; lowering earns partial credit. Its time splits evenly.
@@ -715,7 +725,7 @@
                                              (log! path nm ri t)
                                              [nm [ri t]])
                                            units)))
-                                  defns))))
+                                  defns))))))
                 []
                 (ns-segments (rest parsed)))]
           (let [ok     (count (filter (fn [[_ [r _]]] (= :ok r)) results))
