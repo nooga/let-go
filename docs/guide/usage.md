@@ -108,6 +108,40 @@ or key; sounds triggered before that are dropped, not saved up. A native `lg`
 plays the same calls when built with `-tags audio_oto`; without either, every
 `audio/` call is a silent no-op.
 
+### Lowered programs in the browser
+
+`lg compile -w <dir>` (long form `--wasm <dir>`) writes the same web app with
+the program lowered to Go and linked in, so the code that lowers runs as Go
+instead of on the VM inside wasm:
+
+```bash
+lg compile -w site app.lg
+LETGO_USE_TINYGO=1 lg compile -w site app.lg    # the same, built with TinyGo
+```
+
+It lowers what a native `lg compile` would: the files you name, or with
+`-whole-program` the program namespaces they require, and with
+`-lowered-core` let-go's core too (see [Native binaries](#native-binaries)).
+`-work` and `-module` choose the build directory as they do there, and
+`-import` needs `-module`. The `lg -w` flags `-w-shell`, `-w-wasm`,
+`-w-host-eval` and `-w-audio` pass through to the page. The program needs a
+`-main` or `main` in a file that starts with an `ns` form, and calls it at top
+level as a native build does ([Compile-time vars](#compile-time-vars) lists
+the spellings): the page loads the program, installs the lowered functions,
+and then calls `-main` itself.
+
+Lowered functions call each other directly, so redefining one (with
+`with-redefs`, or through `-w-host-eval`) changes what VM code sees and not
+what other lowered code calls. That is why plain `lg -w` keeps the program on
+the VM.
+
+`-lowered-core` with the standard Go toolchain speeds up data-heavy code in
+the browser as it does natively. With TinyGo, measure first: in probes on
+TinyGo 0.44 (main at `e37ed200`, 2026-11-14) it sped up core code over maps
+(`assoc-in`, `select-keys`) and slowed down per-element callbacks into your
+own function (`every?`, or a transducer such as `(filter f)`), which allocate
+on every element there.
+
 ## Native binaries
 
 `lg compile` builds a program into a standalone native executable through the

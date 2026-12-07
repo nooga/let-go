@@ -234,7 +234,58 @@ addEventListener('fetch', e => {
 });
 `
 
-func buildWasm(ctx *compiler.Context, nsRes *resolver.NSResolver, src string, outDir string, shell bool, externalWasm bool, hostEval bool, audio bool, storeID string, customShellTemplate string, moduleDir string, imports []string, entryFrameEntry string) error {
+// The variables lg compile -w sets on the lg -w child it runs
+// (wasmBuildSubprocess). They are that step's interface, not lg -w's: the
+// child builds in the directory preparedDirEnv names, where the lowered
+// packages already are, and preparedModuleEnv=1 says it is in a caller's
+// module.
+const (
+	preparedDirEnv    = "LG_WASM_PREPARED_DIR"
+	preparedModuleEnv = "LG_WASM_PREPARED_MODULE"
+)
+
+// wasmPrepared is a build directory lg compile -w prepared; buildWasm takes a
+// nil one for a plain lg -w build.
+type wasmPrepared struct {
+	dir          string
+	callerModule bool // dir is in a caller's module: build it read-only
+}
+
+// preparedWasmBuild reads the directory lg compile -w handed this lg -w, or
+// returns nil when it handed none. That build always has an entry and its own
+// module handling, and links lowered code a second way only by mistake.
+func preparedWasmBuild(moduleDir, entry string) (*wasmPrepared, error) {
+	dir := os.Getenv(preparedDirEnv)
+	callerModule := os.Getenv(preparedModuleEnv) == "1"
+	// Read once and cleared, so the go build this lg -w runs, and anything it
+	// starts, never sees them.
+	os.Unsetenv(preparedDirEnv)
+	os.Unsetenv(preparedModuleEnv)
+	if dir == "" {
+		return nil, nil
+	}
+	switch {
+	case entry == "":
+		return nil, fmt.Errorf("%s is set by lg compile -w, which also passes -entry-frame-entry", preparedDirEnv)
+	case moduleDir != "":
+		return nil, fmt.Errorf("%s is set by lg compile -w, which takes -module instead of -w-module", preparedDirEnv)
+	case wasmassets.HasBuildTag(strings.TrimSpace(os.Getenv("LG_WASM_BUILD_TAGS")), "gogen_ir"):
+		return nil, fmt.Errorf("lg compile -w links the program's own lowered code; it does not combine with LG_WASM_BUILD_TAGS=gogen_ir")
+	}
+	// lg compile scaffolds go.mod into a directory of its own, and marks the
+	// one it generates in a caller's module. A stray value names neither, and
+	// fails here rather than as a confusing go build error later.
+	want := "go.mod"
+	if callerModule {
+		want = generatedMarker
+	}
+	if _, err := os.Stat(filepath.Join(dir, want)); err != nil {
+		return nil, fmt.Errorf("%s names %s, which has no %s, so lg compile -w did not prepare it", preparedDirEnv, dir, want)
+	}
+	return &wasmPrepared{dir: dir, callerModule: callerModule}, nil
+}
+
+func buildWasm(ctx *compiler.Context, nsRes *resolver.NSResolver, src string, outDir string, shell bool, externalWasm bool, hostEval bool, audio bool, storeID string, customShellTemplate string, moduleDir string, imports []string, entryFrameEntry string, prepared *wasmPrepared) error {
 	var entryNS, entryName string
 	if entryFrameEntry != "" {
 		slash := strings.LastIndexByte(entryFrameEntry, '/')
@@ -317,12 +368,19 @@ func buildWasm(ctx *compiler.Context, nsRes *resolver.NSResolver, src string, ou
 	buildTags := strings.TrimSpace(os.Getenv("LG_WASM_BUILD_TAGS"))
 	useTinyGo := os.Getenv("LETGO_USE_TINYGO") == "1"
 	srcDir := tmpDir
+	callerModule := moduleDir != ""
 	if moduleDir != "" {
 		m, err := openCallerModule(moduleDir, imports)
 		if err != nil {
 			return err
 		}
 		srcDir = m.GenDir()
+	}
+	// lg compile -w wrote the lowered program and its go.mod, or chose a
+	// caller's module, before running this build.
+	if prepared != nil {
+		srcDir = prepared.dir
+		callerModule = prepared.callerModule
 	}
 
 	// 3. Write generated source files
@@ -346,8 +404,8 @@ func buildWasm(ctx *compiler.Context, nsRes *resolver.NSResolver, src string, ou
 		}
 	}
 
-	// 4. Write go.mod, unless the caller supplied one.
-	if moduleDir == "" {
+	// 4. Write go.mod, unless the caller supplied one or lg compile -w did.
+	if moduleDir == "" && prepared == nil {
 		if err := writeGoModule(tmpDir, wasmModuleName); err != nil {
 			return err
 		}
@@ -419,11 +477,11 @@ func buildWasm(ctx *compiler.Context, nsRes *resolver.NSResolver, src string, ou
 		}
 		build = exec.Command("tinygo", tinyGoBuildArgs(wasmPath, optLevel, panicMode, stack, gc, buildTags, unwindNone)...)
 		build.Dir = srcDir
-		build.Env = tinyGoBuildEnv(os.Environ(), moduleDir != "")
+		build.Env = tinyGoBuildEnv(os.Environ(), callerModule)
 	} else {
 		fmt.Println("building wasm...")
 		args := wasmassets.GoBuildArgs(wasmPath, buildTags)
-		if moduleDir != "" {
+		if callerModule {
 			// Explicit, so GOFLAGS=-mod=mod cannot edit the caller's go.mod.
 			args = append([]string{args[0], "-mod=readonly"}, args[1:]...)
 		}

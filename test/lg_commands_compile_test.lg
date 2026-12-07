@@ -40,6 +40,18 @@
     (is (cmd/named-only? {:files ["a.lg"]}))
     (is (cmd/named-only? {:files ["a.lg"] :named-only true}))
     (is (not (cmd/named-only? {:files ["a.lg"] :whole-program true}))))
+  (testing "-w and --wasm name the web app's directory; lg -w flags pass through in order"
+    (is (= {:files ["a.lg"] :wasm-out "site"} (cmd/parse-args ["-w" "site" "a.lg"])))
+    (is (= {:files ["a.lg"] :wasm-out "site"} (cmd/parse-args ["--wasm" "site" "a.lg"])))
+    (is (= {:files ["a.lg"] :wasm-out "site" :lowered-core true
+            :wasm-args ["-w-shell" "none" "-w-audio" "-w-wasm" "external" "-w-host-eval"]}
+           (cmd/parse-args ["-w" "site" "-w-shell" "none" "-w-audio" "-lowered-core"
+                            "-w-wasm" "external" "-w-host-eval" "a.lg"]))))
+  (testing "-w usage errors"
+    (is (re-find #"need -w" (:error (cmd/parse-args ["-w-audio" "a.lg"]))))
+    (is (re-find #"need -w" (:error (cmd/parse-args ["-w-shell" "none" "a.lg"]))))
+    (is (re-find #"drop -o" (:error (cmd/parse-args ["-w" "site" "-o" "x" "a.lg"]))))
+    (is (re-find #"needs a value" (:error (cmd/parse-args ["a.lg" "-w"])))))
   (testing "-- does not skip the checks"
     (is (re-find #"no input" (:error (cmd/parse-args ["--"]))))
     (is (re-find #"exclusive" (:error (cmd/parse-args ["-work" "w" "-module" "m" "--" "a.lg"]))))))
@@ -63,7 +75,9 @@
                       (swap! calls conj [:open-module module-dir imports])
                       {:dir (scratch-dir "gen") :import-path "example.com/host/lgprogram"})
    :make-temp-dir   (fn [] (swap! calls conj [:make-temp-dir]) (scratch-dir "tmp"))
-   :remove-dir      (fn [dir] (swap! calls conj [:remove-dir]) (syscall/rm-rf dir))})
+   :remove-dir      (fn [dir] (swap! calls conj [:remove-dir]) (syscall/rm-rf dir))
+   :wasm-build      (fn [src dir out entry module? args]
+                      (swap! calls conj [:wasm-build out entry module? args]))})
 
 (defn- write-fixture [src]
   (let [path (str (scratch-dir "src") "/prog.lg")]
@@ -178,6 +192,60 @@
             "and an earlier build's core is cleared before the program is written")))
     (remove-fixture path)))
 
+(deftest build-web-program-steps
+  (let [calls (atom [])
+        path  (write-fixture "(ns lgc.web)\n(defn sq [^long x] (* x x))\n(defn -main [] (println (sq 3)))\n")
+        work  (scratch-dir "web")
+        res   (lg.compiler/build-web-program [path] "site" work nil nil true true ["-w-audio"]
+                                             (recording-host calls))
+        imports (slurp (str work "/" lg.compiler/lowered-imports-file))]
+    (testing "lowers without a native frame and blank-imports each package into lg -w's main"
+      (is (nil? (:error res)))
+      (is (= ["lgprogram/lgc/web"] (:packages res)))
+      (is (re-find #"package main" imports))
+      (is (re-find #"_ \"lgprogram/lgc/web\"" imports))
+      (is (not (file-exists? (str work "/main.go")))))
+    (testing "scaffolds the module, lowers the core, then hands the dir to lg -w with the entry"
+      (is (= [[:clear-lowered-core]
+              [:scaffold-module "lgprogram"]
+              [:lower-core "lgprogram"]
+              [:wasm-build "site" "lgc.web/-main" false ["-w-audio"]]]
+             @calls))
+      (is (= "site" (:out res))))
+    (syscall/rm-rf work)
+    (remove-fixture path)))
+
+(deftest build-web-program-in-a-caller-module
+  (let [calls (atom [])
+        path  (write-fixture "(ns lgc.webmod)\n(defn -main [] (println 1))\n")
+        res   (lg.compiler/build-web-program [path] "site" nil "mod" ["x/a"] true true []
+                                             (recording-host calls))]
+    (is (nil? (:error res)))
+    (testing "opens the module and builds it read-only, without scaffolding one"
+      (is (= [[:open-module "mod" ["x/a"]]
+              [:clear-lowered-core]
+              [:lower-core-readonly "example.com/host/lgprogram"]
+              [:wasm-build "site" "lgc.webmod/-main" true []]]
+             @calls)))
+    (remove-fixture path)))
+
+(deftest build-web-program-without-entry
+  (let [path (write-fixture "(ns lgc.noentry2)\n(defn f [x] (inc x))\n")]
+    (is (re-find #"no program entry"
+                 (:error (lg.compiler/build-web-program [path] "site" nil nil nil false true []
+                                                        (recording-host (atom []))))))
+    (remove-fixture path)))
+
+(deftest build-web-program-needs-an-ns-form
+  (let [calls (atom [])
+        path  (write-fixture "(defn -main [] (println :hi))\n")]
+    (is (re-find #"needs an ns form"
+                 (:error (lg.compiler/build-web-program [path] "site" nil nil nil false true []
+                                                        (recording-host calls)))))
+    (testing "and stops before lg -w runs"
+      (is (not (some (fn [c] (= :wasm-build (first c))) @calls))))
+    (remove-fixture path)))
+
 (deftest program-files-follows-requires-inside-the-roots
   (let [root (scratch-dir "prog")
         ext  (scratch-dir "ext")
@@ -274,6 +342,15 @@
         (is (re-find #"also lowering 1 required program namespace: tool" out)))
       (testing "and the entry is still the named file's main"
         (is (some (fn [c] (= c [:compile-lgb "core2/main"])) @calls))))
+    (testing "lg compile -w -whole-program reports the named file's entry too"
+      (reset! calls [])
+      (let [res (atom nil)]
+        (with-out-str (reset! res (lg.compiler/build-web-program [core2] "site" nil nil nil false false [] host)))
+        (is (= ["lgprogram/core2" "lgprogram/tool"] (sort (:packages @res))))
+        (is (some (fn [c] (= c [:wasm-build "site" "core2/main" false []])) @calls))))
+    (testing "lg compile -w lowers the named file alone by default"
+      (let [res (lg.compiler/build-web-program [core2] "site" nil nil nil false true [] host)]
+        (is (= ["lgprogram/core2"] (:packages res)))))
     (testing "-named-only lowers the named file alone"
       (reset! calls [])
       (let [res (lg.compiler/build-program [core2] "out" nil nil nil false true host)]

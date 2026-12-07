@@ -450,6 +450,111 @@ func init() {
 		}
 	})
 
+	// Each wasm build here costs about ten seconds of a CI lane with a fixed
+	// timeout, so one build carries the checks that need a page, and the rest
+	// stop before the wasm build.
+	webArgs := func(outDir, mod string, extra ...string) []string {
+		return append([]string{"compile", "-w", outDir, "-w-shell", "none", "-w-wasm", "external", "-module", mod}, extra...)
+	}
+
+	// lg compile -w -whole-program lowers the named file and, through its
+	// require, libx.core, and links them into the page through the entry
+	// frame. The fixture tells lowered code from the VM: lowered functions call
+	// each other directly, so a lowered ask does not see with-redefs on who and
+	// prints "go"; on the VM it prints "vm". Plain lg on the same file is the
+	// control.
+	t.Run("lg compile -w -whole-program runs the lowered program in the page", func(t *testing.T) {
+		mod := newModule(t, true)
+		src := filepath.Join(fix, "redef.lg")
+		writeFile(t, src, `(ns redef (:require [libx.core :as lib]))
+(defn who [] "go")
+(defn ask [] (who))
+(defn -main [] (println (with-redefs [who (fn [] "vm")] (ask)) (lib/helper 1)))
+(when-not *compiling-aot* (-main))
+`)
+		if out, err := runCmd(ctx, t, bin, fix, []string{src}, env...); err != nil || out != "vm 42\n" {
+			t.Fatalf("lg %s on the VM: err=%v out=%q, want %q", src, err, out, "vm 42\n")
+		}
+		outDir := filepath.Join(t.TempDir(), "web")
+		out, err := runCmd(ctx, t, bin, fix, webArgs(outDir, mod, "-whole-program", src), env...)
+		if err != nil {
+			t.Fatalf("lg compile -w: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, "also lowering 1 required program namespace: libx.core") {
+			t.Errorf("build output does not name the required namespace it lowered:\n%s", out)
+		}
+		gen := filepath.Join(mod, "lgprogram")
+		imports, err := os.ReadFile(filepath.Join(gen, "lowered_imports.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, pkg := range []string{`"example.com/host/lgprogram/redef"`, `"example.com/host/lgprogram/libx/core"`} {
+			if !bytes.Contains(imports, []byte(pkg)) {
+				t.Errorf("lowered_imports.go does not import %s:\n%s", pkg, imports)
+			}
+		}
+		mainGo, err := os.ReadFile(filepath.Join(gen, "main.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(mainGo, []byte(`rt.InvokeProgramEntry(vm.NewExecContext(), "redef", "-main", `)) {
+			t.Errorf("main.go has no entry frame for redef/-main:\n%s", mainGo)
+		}
+		if wout, werr, err := runWasm(t, outDir); err != nil || wout != "go 42\n" {
+			t.Fatalf("wasm: err=%v stdout=%q, want %q; stderr=%q", err, wout, "go 42\n", werr)
+		}
+	})
+
+	// As for a native build, only the named file lowers by default. gogen_ir
+	// is the other way of linking lowered code into a bundle, so the lg -w
+	// that lg compile -w runs refuses it and the build fails, but only after
+	// the lowering has written the program: that shows what a default build
+	// lowers without a wasm build.
+	t.Run("lg compile -w lowers only the named file by default, and refuses gogen_ir", func(t *testing.T) {
+		mod := newModule(t, true)
+		out, err := runCmd(ctx, t, bin, fix, webArgs(t.TempDir(), mod, app), append(env, "LG_WASM_BUILD_TAGS=gogen_ir")...)
+		if err == nil || !strings.Contains(out, "does not combine with LG_WASM_BUILD_TAGS=gogen_ir") {
+			t.Errorf("err=%v, want a failed build naming gogen_ir:\n%s", err, out)
+		}
+		if strings.Contains(out, "also lowering") {
+			t.Errorf("a default build lowered a required namespace:\n%s", out)
+		}
+		imports, err := os.ReadFile(filepath.Join(mod, "lgprogram", "lowered_imports.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(imports, []byte(`"example.com/host/lgprogram/app"`)) || bytes.Contains(imports, []byte("libx")) {
+			t.Errorf("lowered_imports.go should import app and not libx.core:\n%s", imports)
+		}
+	})
+
+	t.Run("lg compile -w flag errors", func(t *testing.T) {
+		for _, c := range []struct {
+			args []string
+			env  []string
+			want string
+		}{
+			{[]string{"compile", "-w-audio", app}, nil, "need -w"},
+			{[]string{"compile", "-w", t.TempDir(), "-o", "x", app}, nil, "drop -o"},
+			// The step lg compile -w hands to lg -w is not an lg -w option.
+			{[]string{"-w", t.TempDir(), app}, []string{"LG_WASM_PREPARED_DIR=" + t.TempDir()}, "also passes -entry-frame-entry"},
+			{[]string{"-w", t.TempDir(), "-entry-frame-entry", "app/-main", "-w-module", t.TempDir(), app},
+				[]string{"LG_WASM_PREPARED_DIR=" + t.TempDir()}, "takes -module instead of -w-module"},
+			// A directory lg compile -w did not prepare is refused.
+			{[]string{"-w", t.TempDir(), "-entry-frame-entry", "app/-main", app},
+				[]string{"LG_WASM_PREPARED_DIR=" + t.TempDir()}, "which has no go.mod"},
+			{[]string{"-w", t.TempDir(), "-entry-frame-entry", "app/-main", app},
+				[]string{"LG_WASM_PREPARED_DIR=" + t.TempDir(), "LG_WASM_PREPARED_MODULE=1"}, "which has no .lg-generated"},
+		} {
+			cmd := exec.CommandContext(ctx, bin, c.args...)
+			cmd.Env = append(os.Environ(), c.env...)
+			out, err := cmd.CombinedOutput()
+			if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 2 || !strings.Contains(string(out), c.want) {
+				t.Errorf("lg %v: err=%v out=%q, want exit 2 and %q", c.args, err, out, c.want)
+			}
+		}
+	})
+
 	// A package can ship an lg layer as well as natives: lglib embeds
 	// greet.lg and registers it from init() with rt.RegisterEmbeddedSource
 	// (#1063). Linked by -import, the namespace resolves in the built program

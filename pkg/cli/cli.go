@@ -710,7 +710,12 @@ func runMain() int {
 			fmt.Fprintf(os.Stderr, "error: -w-wasm must be 'inline' or 'external', got %q\n", wasmPayload)
 			return 1
 		}
-		if err := buildWasm(context, nsResolver, files[0], wasmOutput, xtermShell, wasmPayload == "external", wasmHostEval, wasmAudio, storageIDForScript(files[0]), customShellTemplate, wasmModule, wasmImports, entryFrameEntry); err != nil {
+		prepared, err := preparedWasmBuild(wasmModule, entryFrameEntry)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", err)
+			return 2
+		}
+		if err := buildWasm(context, nsResolver, files[0], wasmOutput, xtermShell, wasmPayload == "external", wasmHostEval, wasmAudio, storageIDForScript(files[0]), customShellTemplate, wasmModule, wasmImports, entryFrameEntry, prepared); err != nil {
 			fmt.Fprintf(os.Stderr, "error: %v\n", err)
 			return 1
 		}
