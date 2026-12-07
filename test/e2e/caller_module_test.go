@@ -130,6 +130,80 @@ func TestCallerModule(t *testing.T) {
 		}
 	})
 
+	// Only app.lg is named, so libx.core, which app requires, runs from
+	// bytecode even though its file is under the program's directory; only
+	// -whole-program lowers it.
+	t.Run("lg compile lowers only the named file by default", func(t *testing.T) {
+		mod := newModule(t, true)
+		exe := filepath.Join(t.TempDir(), "app.native")
+		out, err := runCmd(ctx, t, bin, fix, []string{"compile", "-o", exe, "-module", mod, app}, env...)
+		if err != nil {
+			t.Fatalf("lg compile: %v\n%s", err, out)
+		}
+		if strings.Contains(out, "also lowering") {
+			t.Errorf("a default build lowered a required namespace:\n%s", out)
+		}
+		if _, err := os.Stat(filepath.Join(mod, "lgprogram", "libx", "core", "core.go")); err == nil {
+			t.Errorf("libx.core was lowered without -whole-program")
+		}
+		stdout, stderr, exit, err := runNativeEntryBinary(ctx, exe)
+		if err != nil || exit != 0 || string(stdout) != "42\n" {
+			t.Fatalf("run: err=%v exit=%d stdout=%q stderr=%q", err, exit, stdout, stderr)
+		}
+	})
+
+	t.Run("lg compile -whole-program lowers the namespaces the program requires", func(t *testing.T) {
+		mod := newModule(t, true)
+		exe := filepath.Join(t.TempDir(), "app.native")
+		out, err := runCmd(ctx, t, bin, fix, []string{"compile", "-whole-program", "-o", exe, "-module", mod, app}, env...)
+		if err != nil {
+			t.Fatalf("lg compile: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, "also lowering 1 required program namespace: libx.core") {
+			t.Errorf("build output does not name the required namespace it lowered:\n%s", out)
+		}
+		if _, err := os.Stat(filepath.Join(mod, "lgprogram", "libx", "core", "core.go")); err != nil {
+			t.Errorf("libx.core was not lowered: %v", err)
+		}
+		stdout, stderr, exit, err := runNativeEntryBinary(ctx, exe)
+		if err != nil || exit != 0 || string(stdout) != "42\n" {
+			t.Fatalf("run: err=%v exit=%d stdout=%q stderr=%q", err, exit, stdout, stderr)
+		}
+	})
+
+	// A main at the project root whose own namespaces live under src/, with
+	// deps.edn {:paths ["src"]} and no LG_SOURCE_PATHS (#1130). The search
+	// path is . and src, and app.lg sits on .; src is still the project's, so
+	// -whole-program lowers lib.x.
+	t.Run("lg compile -whole-program lowers a root-level main's src/ namespaces", func(t *testing.T) {
+		proj := t.TempDir()
+		writeFile(t, filepath.Join(proj, "deps.edn"), `{:paths ["src"]}`+"\n")
+		if err := os.MkdirAll(filepath.Join(proj, "src", "lib"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(proj, "src", "lib", "x.lg"), `(ns lib.x)
+(defn helper [a] (+ a 41))
+`)
+		writeFile(t, filepath.Join(proj, "app.lg"), `(ns app (:require [lib.x :as x]))
+(defn -main [] (println (x/helper 1)))
+`)
+		mod := newModule(t, true)
+		exe := filepath.Join(t.TempDir(), "app.native")
+		out, err := runCmd(ctx, t, bin, proj,
+			[]string{"compile", "-whole-program", "-o", exe, "-module", mod, "app.lg"},
+			"GOPROXY=off", "GOFLAGS=-mod=mod")
+		if err != nil {
+			t.Fatalf("lg compile: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, "also lowering 1 required program namespace: lib.x") || strings.Contains(out, "left on the VM") {
+			t.Errorf("build did not lower lib.x as part of the program:\n%s", out)
+		}
+		stdout, stderr, exit, err := runNativeEntryBinary(ctx, exe)
+		if err != nil || exit != 0 || string(stdout) != "42\n" {
+			t.Fatalf("run: err=%v exit=%d stdout=%q stderr=%q", err, exit, stdout, stderr)
+		}
+	})
+
 	t.Run("-w builds in the module", func(t *testing.T) {
 		mod := newModule(t, true)
 		before := readModFiles(t, mod)
@@ -282,6 +356,97 @@ WebAssembly.instantiate(fs.readFileSync(process.argv[3]), go.importObject)
 		}
 		if wout, werr, err := runWasm(t, outDir); err != nil || wout != crcHello {
 			t.Fatalf("wasm: err=%v stdout=%q, want %q; stderr=%q", err, wout, crcHello, werr)
+		}
+	})
+
+	// -entry-frame-entry with -w: the module holds a package whose init()
+	// registers a Go override for ovr/greet, as a package lowered by lg compile
+	// does. A plain -w bundle replays the program, and its top-level (-main)
+	// runs before anything installs the override, so it prints the bytecode
+	// greet; that run is what makes the second check mean something. The
+	// entry-frame bundle installs the override first and invokes -main itself,
+	// once.
+	t.Run("-w -entry-frame-entry installs linked Go overrides before the entry", func(t *testing.T) {
+		mod := newModule(t, true)
+		if err := os.MkdirAll(filepath.Join(mod, "override"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(mod, "override", "override.go"), `package override
+
+import (
+	"fmt"
+
+	"github.com/nooga/let-go/pkg/rt"
+	"github.com/nooga/let-go/pkg/vm"
+)
+
+func init() {
+	rt.RegisterGoOverrides("ovr", map[string]vm.Value{
+		"greet": vm.NewCtxNativeFn("greet", func(*vm.ExecContext, []vm.Value) (vm.Value, error) {
+			return vm.String("go"), nil
+		}),
+	})
+	// A lowered [argv] entry is built like this, and reports itself variadic.
+	rt.RegisterGoOverrides("ovrargv", map[string]vm.Value{
+		"-main": vm.NewTypedCtxNativeFn("-main", func(_ *vm.ExecContext, argv vm.Value) (vm.Value, error) {
+			fmt.Println("go", argv)
+			return vm.NIL, nil
+		}),
+	})
+}
+`)
+		ovrApp := filepath.Join(fix, "ovr.lg")
+		writeFile(t, ovrApp, `(ns ovr)
+(defn greet [] "vm")
+(defn -main [] (println (greet)))
+(when-not *compiling-aot* (-main))
+`)
+		build := func(t *testing.T, extra ...string) string {
+			t.Helper()
+			outDir := filepath.Join(t.TempDir(), "web")
+			args := append([]string{"-w", outDir, "-w-shell", "none", "-w-wasm", "external",
+				"-w-module", mod, "-import", "example.com/host/override"}, extra...)
+			if out, err := runCmd(ctx, t, bin, fix, append(args, ovrApp), env...); err != nil {
+				t.Fatalf("lg %v: %v\n%s", args, err, out)
+			}
+			return outDir
+		}
+		if wout, werr, err := runWasm(t, build(t)); err != nil || wout != "vm\n" {
+			t.Fatalf("plain -w: err=%v stdout=%q, want %q; stderr=%q", err, wout, "vm\n", werr)
+		}
+		if wout, werr, err := runWasm(t, build(t, "-entry-frame-entry", "ovr/-main")); err != nil || wout != "go\n" {
+			t.Fatalf("-w -entry-frame-entry: err=%v stdout=%q, want %q; stderr=%q", err, wout, "go\n", werr)
+		}
+		// The lowered entry itself takes [argv], and gets the empty vector.
+		ovrApp = filepath.Join(fix, "ovrargv.lg")
+		writeFile(t, ovrApp, `(ns ovrargv)
+(defn -main [argv] (println "vm" argv))
+(when-not *compiling-aot* (-main []))
+`)
+		if wout, werr, err := runWasm(t, build(t, "-entry-frame-entry", "ovrargv/-main")); err != nil || wout != "go []\n" {
+			t.Fatalf("lowered [argv] entry: err=%v stdout=%q, want %q; stderr=%q", err, wout, "go []\n", werr)
+		}
+	})
+
+	// A page has no command line. An entry frame passes an [argv] entry an
+	// empty vector, as a native build run with no arguments does, and a
+	// [& args] entry no arguments.
+	t.Run("-w -entry-frame-entry calls [argv] and [& args] entries", func(t *testing.T) {
+		mod := newModule(t, true)
+		for _, c := range []struct{ ns, src, want string }{
+			{"argv", "(defn -main [argv] (println (vector? argv) (count argv)))", "true 0\n"},
+			{"rest", "(defn -main [& args] (println (nil? args)))", "true\n"},
+		} {
+			src := filepath.Join(fix, c.ns+".lg")
+			writeFile(t, src, "(ns "+c.ns+")\n"+c.src+"\n(when-not *compiling-aot* (-main []))\n")
+			outDir := filepath.Join(t.TempDir(), "web")
+			if out, err := runCmd(ctx, t, bin, fix, []string{"-w", outDir, "-w-shell", "none", "-w-wasm", "external",
+				"-w-module", mod, "-entry-frame-entry", c.ns + "/-main", src}, env...); err != nil {
+				t.Fatalf("lg -w %s: %v\n%s", c.ns, err, out)
+			}
+			if wout, werr, err := runWasm(t, outDir); err != nil || wout != c.want {
+				t.Errorf("%s entry: err=%v stdout=%q, want %q; stderr=%q", c.ns, err, wout, c.want, werr)
+			}
 		}
 	})
 

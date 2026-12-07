@@ -15,16 +15,18 @@ import (
 
 // TestNativeEntryNamespaceReplay pins both halves of the entry-frame contract:
 // required namespaces initialize under ordinary runtime semantics, and the
-// selected entry runs once. The guarded call is omitted from the bundle and
-// the native frame makes it; a call the compiler can't omit runs during load,
+// selected entry runs once. The guarded call, spelled (-main) or
+// (apply -main ...), is omitted from the bundle and the native frame makes it; a call the compiler can't omit runs during load,
 // and the frame then skips its own call (#1072).
 func TestNativeEntryNamespaceReplay(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds lg and a native-entry Go binary")
 	}
-	const run = "(defn -main [] (println (lib/helper 1)))\n"
+	const run = "(defn -main [& _] (println (lib/helper 1)))\n"
 	for _, c := range []struct{ name, src, want string }{
 		{"guarded", run + "(when-not *compiling-aot*\n  (println \"app: runtime init ran\")\n  (-main))",
+			"libx: runtime init ran\napp: runtime init ran\n42\n"},
+		{"guarded apply", run + "(when-not *compiling-aot*\n  (println \"app: runtime init ran\")\n  (apply -main *command-line-args*))",
 			"libx: runtime init ran\napp: runtime init ran\n42\n"},
 		{"under when", run + "(when true (-main))",
 			"libx: runtime init ran\n42\n"},
