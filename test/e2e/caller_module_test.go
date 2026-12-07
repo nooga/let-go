@@ -540,6 +540,11 @@ func init() {
 			{[]string{"-w", t.TempDir(), app}, []string{"LG_WASM_PREPARED_DIR=" + t.TempDir()}, "also passes -entry-frame-entry"},
 			{[]string{"-w", t.TempDir(), "-entry-frame-entry", "app/-main", "-w-module", t.TempDir(), app},
 				[]string{"LG_WASM_PREPARED_DIR=" + t.TempDir()}, "takes -module instead of -w-module"},
+			// A directory lg compile -w did not prepare is refused.
+			{[]string{"-w", t.TempDir(), "-entry-frame-entry", "app/-main", app},
+				[]string{"LG_WASM_PREPARED_DIR=" + t.TempDir()}, "which has no go.mod"},
+			{[]string{"-w", t.TempDir(), "-entry-frame-entry", "app/-main", app},
+				[]string{"LG_WASM_PREPARED_DIR=" + t.TempDir(), "LG_WASM_PREPARED_MODULE=1"}, "which has no .lg-generated"},
 		} {
 			cmd := exec.CommandContext(ctx, bin, c.args...)
 			cmd.Env = append(os.Environ(), c.env...)

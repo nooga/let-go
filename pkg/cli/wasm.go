@@ -256,6 +256,11 @@ type wasmPrepared struct {
 // module handling, and links lowered code a second way only by mistake.
 func preparedWasmBuild(moduleDir, entry string) (*wasmPrepared, error) {
 	dir := os.Getenv(preparedDirEnv)
+	callerModule := os.Getenv(preparedModuleEnv) == "1"
+	// Read once and cleared, so the go build this lg -w runs, and anything it
+	// starts, never sees them.
+	os.Unsetenv(preparedDirEnv)
+	os.Unsetenv(preparedModuleEnv)
 	if dir == "" {
 		return nil, nil
 	}
@@ -267,7 +272,17 @@ func preparedWasmBuild(moduleDir, entry string) (*wasmPrepared, error) {
 	case wasmassets.HasBuildTag(strings.TrimSpace(os.Getenv("LG_WASM_BUILD_TAGS")), "gogen_ir"):
 		return nil, fmt.Errorf("lg compile -w links the program's own lowered code; it does not combine with LG_WASM_BUILD_TAGS=gogen_ir")
 	}
-	return &wasmPrepared{dir: dir, callerModule: os.Getenv(preparedModuleEnv) == "1"}, nil
+	// lg compile scaffolds go.mod into a directory of its own, and marks the
+	// one it generates in a caller's module. A stray value names neither, and
+	// fails here rather than as a confusing go build error later.
+	want := "go.mod"
+	if callerModule {
+		want = generatedMarker
+	}
+	if _, err := os.Stat(filepath.Join(dir, want)); err != nil {
+		return nil, fmt.Errorf("%s names %s, which has no %s, so lg compile -w did not prepare it", preparedDirEnv, dir, want)
+	}
+	return &wasmPrepared{dir: dir, callerModule: callerModule}, nil
 }
 
 func buildWasm(ctx *compiler.Context, nsRes *resolver.NSResolver, src string, outDir string, shell bool, externalWasm bool, hostEval bool, audio bool, storeID string, customShellTemplate string, moduleDir string, imports []string, entryFrameEntry string, prepared *wasmPrepared) error {
