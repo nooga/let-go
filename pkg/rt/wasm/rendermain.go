@@ -201,8 +201,8 @@ const wasmHostEvalSnippet = `	host := wasmhost.New(consts)
 // RenderMain fills wasmMainTmpl's placeholders: the storage-id, the
 // -w-host-eval splice (the window.Eval bridge + park, plus its syscall/js
 // import), and the -w-audio import. With both flags false the marker lines
-// are removed whole, so the default bundle's generated main is byte-identical
-// to the pre-flag output.
+// are removed whole. The template never goes through Sprintf, so its own
+// Fprintf calls take single-% verbs.
 func RenderMain(storeID string, hostEval, audio bool) string {
 	return renderMain(storeID, hostEval, audio, wasmReplaySnippet)
 }

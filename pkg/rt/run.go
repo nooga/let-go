@@ -271,6 +271,11 @@ func ProgramEntryTakesArgv(namespace, name string) (bool, error) {
 	if m, ok := v.Meta().(interface{ ValueAt(vm.Value) vm.Value }); ok {
 		arglists = m.ValueAt(vm.Keyword("arglists"))
 	}
+	if arglists == vm.NIL {
+		// A -main made with def and fn carries no :arglists, so its shape
+		// cannot be read.
+		return false, fmt.Errorf("%s/%s has no :arglists; define it with defn", namespace, name)
+	}
 	arities, err := vm.SeqToSlice(arglists)
 	if err != nil || len(arities) != 1 {
 		return false, fmt.Errorf("%s/%s needs a single arity, [], [argv], or [& args]; its arglists are %v", namespace, name, arglists)

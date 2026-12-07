@@ -7,6 +7,7 @@ package rt
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/nooga/let-go/pkg/bytecode"
@@ -333,6 +334,10 @@ func TestProgramEntryTakesArgv(t *testing.T) {
 	}
 	if _, err := ProgramEntryTakesArgv(nsName, "missing"); err == nil {
 		t.Error("missing entry: want an error")
+	}
+	// An entry made with def and fn has no :arglists; the error says what to do.
+	if _, err := ProgramEntryTakesArgv(nsName, "no-arglists"); err == nil || !strings.Contains(err.Error(), "define it with defn") {
+		t.Errorf("no-arglists: got %v, want an error that says to define it with defn", err)
 	}
 }
 
