@@ -82,7 +82,8 @@
 ;; the files of the namespaces they require, transitively, and lower those that
 ;; belong to the program. Every file, input or dependency, is placed on the most
 ;; specific search-path entry that contains it. The program's `roots` are the
-;; inputs' entries, or an input's own directory when it is on none. A dependency
+;; inputs' entries, or an input's own directory when it is on none, plus the
+;; project's deps.edn :paths. A dependency
 ;; belongs when its own entry is one of those roots, or, when it is on no entry,
 ;; when it sits under one. A dependency kept on another entry (vendor/, an lgx
 ;; checkout) stays on the VM and is reported, even when a broader entry such as
@@ -132,13 +133,17 @@
    search-path entries: for each input, the most specific entry that contains
    it, or its own directory when none does. Only the most specific one, so a
    broad entry such as . does not pull a sibling entry like vendor/ into the
-   program."
-  [inputs search-roots]
-  (vec (distinct
-        (map (fn [f]
-               (or (home-root search-roots f)
-                   (clojure.string/replace f #"/[^/]*$" "")))
-             inputs))))
+   program. project-roots, the deps.edn :paths, are added: a main at the
+   project root keeps its own namespaces under src/."
+  ([inputs search-roots] (program-roots inputs search-roots []))
+  ([inputs search-roots project-roots]
+   (vec (distinct
+         (concat
+          (map (fn [f]
+                 (or (home-root search-roots f)
+                     (clojure.string/replace f #"/[^/]*$" "")))
+               inputs)
+          project-roots)))))
 
 (defn- program-summary
   "The line a whole-program build prints, or nil when it neither added a
@@ -156,8 +161,9 @@
 
 (defn- expand-program-files
   "{:files [...] :inputs [...]} for a build of the named files: with the
-   host's :source-path, :source-roots and :abs-path, the inputs as absolute
-   paths plus the program files they require, and prints the summary; with
+   host's :source-path, :source-roots and :abs-path (and :project-roots when
+   the host has it), the inputs as absolute paths plus the program files they
+   require, and prints the summary; with
    named-only?, or a host missing any of the three (one written before
    whole-program lowering), the files as named. :inputs are the files the
    entry may come from."
@@ -168,7 +174,8 @@
       {:files files :inputs files}
       (let [abs    (mapv (:abs-path host) files)
             search ((:source-roots host))
-            res    (program-files abs (program-roots abs search) search source-path)]
+            project (if-let [f (:project-roots host)] (f) [])
+            res    (program-files abs (program-roots abs search project) search source-path)]
         (when-let [line (program-summary res)] (println line))
         {:files (:files res) :inputs abs}))))
 

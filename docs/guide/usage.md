@@ -130,7 +130,9 @@ require runs from bytecode. `-whole-program` lowers the rest of the program
 too. Starting from the files you pass, it follows each `require` and lowers
 every namespace whose source file is under the same source root as a file you
 passed: the most specific search-path entry that contains it, or its own
-directory if it is under none. Built-in namespaces never count, and neither
+directory if it is under none. The directories in `deps.edn`'s `:paths` are
+source roots too, so a main at the project root keeps the namespaces under
+`src/`. Built-in namespaces never count, and neither
 does a file on another search-path entry, such as `vendor/` or an lgx
 dependency, even when a broader entry such as `.` also contains it: those run
 from bytecode. The entry is always taken from the files you passed. When the

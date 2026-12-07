@@ -126,6 +126,27 @@ func hostSourceRoots(searchPaths []string) vm.Value {
 	})
 }
 
+// hostProjectRoots is compileHost's :project-roots step: the :paths of the
+// deps.edn in the working directory, resolved as hostAbsPath resolves a path.
+// They are the project's own source directories, so -whole-program counts a
+// namespace under one as part of the program even when the input sits on a
+// broader entry such as . (#1130). An LG_SOURCE_PATHS entry alone cannot say
+// whether it holds project code or a vendored library, so it is not a root.
+func hostProjectRoots() vm.Value {
+	return vm.NewCtxNativeFn("project-roots", func(_ *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
+		if len(vs) != 0 {
+			return vm.NIL, fmt.Errorf("project-roots expects no args, got %d", len(vs))
+		}
+		var roots []vm.Value
+		for _, p := range resolver.PathsFromDepsEdn(".") {
+			if abs, err := resolvedPath(p); err == nil {
+				roots = append(roots, vm.String(abs))
+			}
+		}
+		return vm.NewPersistentVector(roots), nil
+	})
+}
+
 // compileHost is the host map lg.compiler/build-program takes. Each fn
 // returns nil or an error, which surfaces in let-go as an exception.
 func compileHost(nsResolver *resolver.NSResolver, searchPaths []string) vm.Value {
@@ -133,6 +154,7 @@ func compileHost(nsResolver *resolver.NSResolver, searchPaths []string) vm.Value
 		vm.Keyword("source-path"), hostSourcePath(nsResolver),
 		vm.Keyword("abs-path"), hostAbsPath(),
 		vm.Keyword("source-roots"), hostSourceRoots(searchPaths),
+		vm.Keyword("project-roots"), hostProjectRoots(),
 		vm.Keyword("compile-lgb"), hostFn("compile-lgb", 3, func(s []string) error {
 			return compileLGBSubprocess(s[0], s[1], s[2])
 		}),

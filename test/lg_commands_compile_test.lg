@@ -230,7 +230,29 @@
   (testing "an input under no search-path entry roots its own directory"
     (is (= ["/q/app"] (lg.compiler/program-roots ["/q/app/main.lg"] ["/p/src"]))))
   (testing "a root of / contains every absolute path"
-    (is (= ["/"] (lg.compiler/program-roots ["/x.lg"] ["/"])))))
+    (is (= ["/"] (lg.compiler/program-roots ["/x.lg"] ["/"]))))
+  (testing "the deps.edn :paths are roots, so a root-level main keeps its src/ namespaces"
+    (is (= ["/p" "/p/src"]
+           (lg.compiler/program-roots ["/p/app.lg"] ["/p" "/p/src"] ["/p/src"])))))
+
+;; A main at the project root whose namespaces live under src/, as deps.edn
+;; {:paths ["src"]} lays it out (#1130): src/ is a project root, vendor/ is not.
+(deftest program-files-keeps-src-namespaces-of-a-root-level-main
+  (let [root (scratch-dir "srclayout")
+        app  (str root "/app.lg")
+        libx (str root "/src/lib/x.lg")
+        vend (str root "/vendor/v/core.lg")
+        search [root (str root "/src") (str root "/vendor")]
+        paths {"lib.x" libx "v.core" vend}]
+    (doseq [d ["/src" "/src/lib" "/vendor" "/vendor/v"]] (mkdir (str root d)))
+    (spit app "(ns app (:require [lib.x] [v.core]))\n(defn -main [] 1)\n")
+    (spit libx "(ns lib.x)\n(defn f [] 1)\n")
+    (spit vend "(ns v.core)\n(defn g [] 2)\n")
+    (let [roots (lg.compiler/program-roots [app] search [(str root "/src")])
+          res   (lg.compiler/program-files [app] roots search (fn [ns] (get paths ns)))]
+      (is (= ["lib.x"] (:added res)))
+      (is (= [["v.core" vend]] (:outside res))))
+    (syscall/rm-rf root)))
 
 ;; The entry comes from the files named. A namespace the program requires is
 ;; lowered with it, but its -main never replaces the named file's main.

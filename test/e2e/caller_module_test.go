@@ -130,9 +130,9 @@ func TestCallerModule(t *testing.T) {
 		}
 	})
 
-	// Only app.lg is named. libx.core, which app requires, has its file under
-	// the program's directory, so it lowers too, and the build says so; before,
-	// it stayed bytecode without a word.
+	// Only app.lg is named, so libx.core, which app requires, runs from
+	// bytecode even though its file is under the program's directory; only
+	// -whole-program lowers it.
 	t.Run("lg compile lowers only the named file by default", func(t *testing.T) {
 		mod := newModule(t, true)
 		exe := filepath.Join(t.TempDir(), "app.native")
@@ -164,6 +164,39 @@ func TestCallerModule(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(mod, "lgprogram", "libx", "core", "core.go")); err != nil {
 			t.Errorf("libx.core was not lowered: %v", err)
+		}
+		stdout, stderr, exit, err := runNativeEntryBinary(ctx, exe)
+		if err != nil || exit != 0 || string(stdout) != "42\n" {
+			t.Fatalf("run: err=%v exit=%d stdout=%q stderr=%q", err, exit, stdout, stderr)
+		}
+	})
+
+	// A main at the project root whose own namespaces live under src/, with
+	// deps.edn {:paths ["src"]} and no LG_SOURCE_PATHS (#1130). The search
+	// path is . and src, and app.lg sits on .; src is still the project's, so
+	// -whole-program lowers lib.x.
+	t.Run("lg compile -whole-program lowers a root-level main's src/ namespaces", func(t *testing.T) {
+		proj := t.TempDir()
+		writeFile(t, filepath.Join(proj, "deps.edn"), `{:paths ["src"]}`+"\n")
+		if err := os.MkdirAll(filepath.Join(proj, "src", "lib"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		writeFile(t, filepath.Join(proj, "src", "lib", "x.lg"), `(ns lib.x)
+(defn helper [a] (+ a 41))
+`)
+		writeFile(t, filepath.Join(proj, "app.lg"), `(ns app (:require [lib.x :as x]))
+(defn -main [] (println (x/helper 1)))
+`)
+		mod := newModule(t, true)
+		exe := filepath.Join(t.TempDir(), "app.native")
+		out, err := runCmd(ctx, t, bin, proj,
+			[]string{"compile", "-whole-program", "-o", exe, "-module", mod, "app.lg"},
+			"GOPROXY=off", "GOFLAGS=-mod=mod")
+		if err != nil {
+			t.Fatalf("lg compile: %v\n%s", err, out)
+		}
+		if !strings.Contains(out, "also lowering 1 required program namespace: lib.x") || strings.Contains(out, "left on the VM") {
+			t.Errorf("build did not lower lib.x as part of the program:\n%s", out)
 		}
 		stdout, stderr, exit, err := runNativeEntryBinary(ctx, exe)
 		if err != nil || exit != 0 || string(stdout) != "42\n" {
