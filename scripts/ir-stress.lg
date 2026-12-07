@@ -521,7 +521,14 @@
                                                            :delta (- b a) :ms ms})))]
                          (let [ti1 (atom {})]
                            (binding [ir.lattice/*ti-counters* ti1]
-                             (run-pass! "typeinfer-pre" -1 #(ir.passes.typeinfer/typeinfer ir-fn)))
+                             ;; infer-arg-types, then typeinfer, as the
+                             ;; pipeline's typeinfra epoch runs them.
+                             (run-pass! "typeinfer-pre" -1
+                                        #(let [s0 (ir.lattice/seed-state-from-inst-types!
+                                                   (ir.lattice/new-typeinfra-state ir-fn) ir-fn)
+                                               s1 (ir.passes.infer-arg-types/infer-arg-types ir-fn s0)
+                                               s2 (ir.passes.typeinfer/typeinfer ir-fn s1)]
+                                           (ir.lattice/flush-state-types! s2 ir-fn))))
                            (let [s @ti1]
                              (println (format "      typeinfer: %d analyze-block, %d type-join, %d normalize"
                                               (or (:analyze-block s) 0)
@@ -771,23 +778,31 @@
       ;; "no defn named 'test-and'" even though main mode reports that fixture.
       ;; Each segment is entered in file order and searched in its own ns, so
       ;; the traced defn is built where the file defines it.
-      (let [[defns target]
-            (reduce (fn [[seen found] [entry forms]]
+      (let [[defns target target-forms]
+            (reduce (fn [[seen found found-forms] [entry forms]]
                       (if found
-                        (reduced [seen found])
+                        (reduced [seen found found-forms])
                         (do (enter-segment! entry)
                             (require-top-level! (cons 'do forms))
-                            (let [ds (:fixtures (ir.passes.pipeline/analyze-ns-forms forms))]
-                              [(into seen ds)
-                               (first (filter (fn [d] (= (nth d 1) trace-defn-name)) ds))]))))
-                    [[] nil]
+                            (let [ds (:fixtures (ir.passes.pipeline/analyze-ns-forms forms))
+                                  d  (first (filter (fn [d] (= (nth d 1) trace-defn-name)) ds))]
+                              [(into seen ds) d (when d forms)]))))
+                    [[] nil nil]
                     (ns-segments (rest parsed)))]
         (when (nil? target)
           (println (str "no fixture named '" trace-defn-name "' in " path))
           (println "Available fixtures:")
           (doseq [d defns] (println (str "  " (nth d 1))))
           (System/exit 1))
-        (print-trace-report trace-defn-name (trace-one-defn target))))))
+        ;; The segment's deftype and protocol registries, as the census binds
+        ;; them, so trace lowers the fixture as lower-go does.
+        (print-trace-report trace-defn-name
+                            (ir.passes.pipeline/call-with-decl-registries
+                             (try (ir.passes.pipeline/decl-registries target-forms)
+                                  (catch e
+                                    (println (str "WARNING: " path ": declaration capture failed, tracing without its registries: " e))
+                                    {}))
+                             (fn [] (trace-one-defn target))))))))
 
 (defn run []
   (when (= measurement-mode :trace)

@@ -80,6 +80,34 @@ func TestIRStressLowersEachDefnInItsInNsNamespace(t *testing.T) {
 	})
 }
 
+// TestIRStressTraceLowersADeftypeGetterAsLowerGoDoes: trace builds a fixture
+// with its namespace's deftype registries and infer-arg-types, as lower-go
+// does, so a getter that lower-go lowers traces as :lowered. It used to trace
+// as :fallback: without either, the receiver stays untyped and the field read
+// falls back.
+func TestIRStressTraceLowersADeftypeGetterAsLowerGoDoes(t *testing.T) {
+	bin := buildLG(t)
+	root := repoRoot(t)
+	dir := t.TempDir()
+	src := `(ns stress.probe.trace)
+(deftype Pt3 [px py])
+(defn get-px [p] (. p px))
+`
+	if err := os.WriteFile(filepath.Join(dir, "probe.lg"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "scripts/ir-stress.lg", "trace", dir, "probe.lg", "get-px")
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "LG_STRESS_PASSES=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("ir-stress trace: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "status=:lowered") {
+		t.Fatalf("expected get-px to trace as :lowered, got:\n%s", out)
+	}
+}
+
 // TestIRStressGateAcceptsZeroFailureBaseline: once every corpus form lowers, the
 // baseline is {:failed 0 :buckets {}}. The gate must accept it, pass a clean
 // run, and report any failure as a regression; it used to reject an empty
