@@ -503,7 +503,10 @@
   [form]
   (loop [f form]
     (let [e (macroexpand f)]
-      (if (= e f) e (recur e)))))
+      ;; macroexpand hands back the same form once nothing expands. Test that
+      ;; first: = alone never settles on a form holding ##NaN, since NaN is
+      ;; not = to itself, and (fn [] ##NaN) looped here forever.
+      (if (or (identical? e f) (= e f)) e (recur e)))))
 
 ;; Public: structurize_test.lg (and any out-of-ns IR driver) needs to expand
 ;; forms exactly as the pipeline does before build. Privacy was unenforced via
