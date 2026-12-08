@@ -3,7 +3,10 @@ package audio
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
+	"io"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -287,4 +290,121 @@ func abs(x int) int {
 		return -x
 	}
 	return x
+}
+
+// closeTracker is a stream source that is an io.Closer but not an
+// rt.StreamNotify: the mixer must leave closing it to its owner.
+type closeTracker struct {
+	constant
+	closed bool
+}
+
+func (c *closeTracker) Close() error { c.closed = true; return nil }
+
+func TestStreamLeavesAPlainCloserOpen(t *testing.T) {
+	m := NewMixer()
+	src := &closeTracker{constant: 100}
+	h, _ := m.Stream(src)
+	m.Stop(h)
+	for range 4 {
+		read(m, edgeFrames)
+	}
+	if src.closed {
+		t.Error("the mixer closed a source that didn't ask for lifecycle calls")
+	}
+}
+
+// notifier records lifecycle calls, and calls back into the mixer from each
+// one, which deadlocks if the mixer notifies while holding its lock.
+type notifier struct {
+	constant
+	m     *Mixer
+	calls []string
+}
+
+func (n *notifier) StreamHeld(held bool, _ uint64) {
+	n.m.Enabled()
+	n.m.Source(0)
+	n.calls = append(n.calls, map[bool]string{true: "held", false: "resumed"}[held])
+}
+
+func (n *notifier) StreamEnded() {
+	n.m.Source(0)
+	n.calls = append(n.calls, "ended")
+}
+
+func TestStreamNotifyOutsideTheLock(t *testing.T) {
+	m := NewMixer()
+	src := &notifier{constant: 100, m: m}
+	h, _ := m.Stream(src)
+	done := make(chan struct{})
+	go func() {
+		m.Pause(h)
+		m.Resume(h)
+		m.Stop(h)
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("a source calling back into the mixer from a notification deadlocked")
+	}
+	if got := strings.Join(src.calls, " "); got != "held resumed ended" {
+		t.Errorf("calls = %q, want %q", got, "held resumed ended")
+	}
+}
+
+// A stream that ends by itself (its source hits EOF) is notified once, from
+// Read, with the mixer's lock released.
+func TestStreamNotifyOnEOF(t *testing.T) {
+	m := NewMixer()
+	src := &eofNotifier{m: m}
+	m.Stream(src)
+	done := make(chan struct{})
+	go func() {
+		for range 4 {
+			read(m, 64)
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("notifying from Read deadlocked")
+	}
+	if src.ended != 1 {
+		t.Errorf("StreamEnded called %d times, want 1", src.ended)
+	}
+}
+
+type eofNotifier struct {
+	m     *Mixer
+	ended int
+}
+
+func (e *eofNotifier) Read([]byte) (int, error) { return 0, io.EOF }
+func (e *eofNotifier) StreamHeld(bool, uint64)  {}
+func (e *eofNotifier) StreamEnded()             { e.m.Source(0); e.ended++ }
+
+// seqRecorder records the seq of each StreamHeld call.
+type seqRecorder struct {
+	constant
+	seqs []uint64
+}
+
+func (s *seqRecorder) StreamHeld(_ bool, seq uint64) { s.seqs = append(s.seqs, seq) }
+func (s *seqRecorder) StreamEnded()                  {}
+
+// Pause and Resume number their notifications in the order they changed the
+// voice, which is what lets a source drop one that arrives late.
+func TestStreamHeldSeqFollowsCallOrder(t *testing.T) {
+	m := NewMixer()
+	src := &seqRecorder{constant: 100}
+	h, _ := m.Stream(src)
+	m.Pause(h)
+	m.Resume(h)
+	m.Pause(h)
+	if got := fmt.Sprint(src.seqs); got != "[1 2 3]" {
+		t.Errorf("seqs = %s, want [1 2 3]", got)
+	}
 }
