@@ -977,19 +977,22 @@ func buildJobs(packages, tags string, full, manual bool, filterRE *regexp.Regexp
 		if err != nil {
 			return nil, "", fmt.Errorf("init filter: %w", err)
 		}
+		// The short jobs run before the suite, as in the fast gate, but the
+		// anchor here is timed somewhere inside the whole vm fleet, so they
+		// are not next to it. Only the fast gate guarantees that.
 		jobs := []captureJob{
 			{pkg: anchorPackage, tags: tags, filter: filterRE},
+			{pkg: irCompilePackage, tags: "", filter: irCompileRE, variant: "bytecode"},
+			{pkg: irCompilePackage, tags: "gogen_ir", filter: irCompileRE, variant: "gogen_ir"},
+			{pkg: initPackage, tags: "", filter: initRE, variant: "bytecode"},
 			{pkg: suitePackage, tags: "", filter: suiteRE, variant: "bytecode", count: 4},
 			{pkg: suitePackage, tags: "", filter: suiteRE, variant: "ir_bytecode", count: 4, env: []string{"LG_SUITE_IR=1"}},
 			{pkg: suitePackage, tags: "gogen_ir", filter: suiteRE, variant: "aot_native", count: 4, env: []string{"LG_SUITE_IR=1"}},
 			{pkg: suitePackage, tags: "", filter: suiteTotalRE, variant: "total_bytecode", count: 4},
 			{pkg: suitePackage, tags: "", filter: suiteTotalRE, variant: "total_ir_bytecode", count: 4, env: []string{"LG_SUITE_IR=1"}},
 			{pkg: suitePackage, tags: "gogen_ir", filter: suiteTotalRE, variant: "total_aot_native", count: 4, env: []string{"LG_SUITE_IR=1"}},
-			{pkg: irCompilePackage, tags: "", filter: irCompileRE, variant: "bytecode"},
-			{pkg: irCompilePackage, tags: "gogen_ir", filter: irCompileRE, variant: "gogen_ir"},
-			{pkg: initPackage, tags: "", filter: initRE, variant: "bytecode"},
 		}
-		return jobs, "full profile (vm fleet + jank exec ×3 + jank total ×3 + ir-compile ×2 + startup-init)", nil
+		return jobs, "full profile (vm fleet + ir-compile ×2 + startup-init + jank exec ×3 + jank total ×3)", nil
 	default:
 		anchorRE, err := regexp.Compile(anchorFilter)
 		if err != nil {
@@ -1011,19 +1014,22 @@ func buildJobs(packages, tags string, full, manual bool, filterRE *regexp.Regexp
 		if err != nil {
 			return nil, "", fmt.Errorf("init filter: %w", err)
 		}
+		// The short jobs run right after the anchor and before the suite: the
+		// anchor only normalizes jobs timed in its thermal state, and a fanless
+		// laptop slows down over the suite's ~40 s.
 		jobs := []captureJob{
 			{pkg: anchorPackage, tags: "", filter: anchorRE},
+			{pkg: irCompilePackage, tags: "", filter: irCompileRE, variant: "bytecode"},
+			{pkg: irCompilePackage, tags: "gogen_ir", filter: irCompileRE, variant: "gogen_ir"},
+			{pkg: initPackage, tags: "", filter: initRE, variant: "bytecode"},
 			{pkg: suitePackage, tags: "", filter: suiteRE, variant: "bytecode", count: 4},
 			{pkg: suitePackage, tags: "", filter: suiteRE, variant: "ir_bytecode", count: 4, env: []string{"LG_SUITE_IR=1"}},
 			{pkg: suitePackage, tags: "gogen_ir", filter: suiteRE, variant: "aot_native", count: 4, env: []string{"LG_SUITE_IR=1"}},
 			{pkg: suitePackage, tags: "", filter: suiteTotalRE, variant: "total_bytecode", count: 4},
 			{pkg: suitePackage, tags: "", filter: suiteTotalRE, variant: "total_ir_bytecode", count: 4, env: []string{"LG_SUITE_IR=1"}},
 			{pkg: suitePackage, tags: "gogen_ir", filter: suiteTotalRE, variant: "total_aot_native", count: 4, env: []string{"LG_SUITE_IR=1"}},
-			{pkg: irCompilePackage, tags: "", filter: irCompileRE, variant: "bytecode"},
-			{pkg: irCompilePackage, tags: "gogen_ir", filter: irCompileRE, variant: "gogen_ir"},
-			{pkg: initPackage, tags: "", filter: initRE, variant: "bytecode"},
 		}
-		return jobs, "fast gate (jank exec ×3 + jank total ×3 + ir-compile ×2 + startup-init + anchor)", nil
+		return jobs, "fast gate (anchor + ir-compile ×2 + startup-init + jank exec ×3 + jank total ×3)", nil
 	}
 }
 
