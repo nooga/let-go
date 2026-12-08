@@ -139,7 +139,7 @@ func TestFeedRingHoldDropsInsteadOfWaiting(t *testing.T) {
 		res <- closed || cancelled
 	}()
 	time.Sleep(20 * time.Millisecond)
-	f.StreamHeld(true)
+	f.StreamHeld(true, 1)
 	select {
 	case odd := <-res:
 		if odd {
@@ -154,5 +154,20 @@ func TestFeedRingHoldDropsInsteadOfWaiting(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("a write into a full, held ring waited")
+	}
+}
+
+// The host notifies after releasing its lock, so a Resume's call can arrive
+// before the Pause's that preceded it. The ring keeps the newest state, or it
+// would stay held while the stream plays and drop every feed.
+func TestFeedRingKeepsTheNewestHoldState(t *testing.T) {
+	f := newFeedRing(4, 0)
+	f.StreamHeld(false, 2)
+	f.StreamHeld(true, 1)
+	f.mu.Lock()
+	held := f.held
+	f.mu.Unlock()
+	if held {
+		t.Error("a stale StreamHeld(true) overrode a newer StreamHeld(false)")
 	}
 }

@@ -3,6 +3,7 @@ package audio
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"math"
 	"strings"
@@ -321,7 +322,7 @@ type notifier struct {
 	calls []string
 }
 
-func (n *notifier) StreamHeld(held bool) {
+func (n *notifier) StreamHeld(held bool, _ uint64) {
 	n.m.Enabled()
 	n.m.Source(0)
 	n.calls = append(n.calls, map[bool]string{true: "held", false: "resumed"}[held])
@@ -382,5 +383,28 @@ type eofNotifier struct {
 }
 
 func (e *eofNotifier) Read([]byte) (int, error) { return 0, io.EOF }
-func (e *eofNotifier) StreamHeld(bool)          {}
+func (e *eofNotifier) StreamHeld(bool, uint64)  {}
 func (e *eofNotifier) StreamEnded()             { e.m.Source(0); e.ended++ }
+
+// seqRecorder records the seq of each StreamHeld call.
+type seqRecorder struct {
+	constant
+	seqs []uint64
+}
+
+func (s *seqRecorder) StreamHeld(_ bool, seq uint64) { s.seqs = append(s.seqs, seq) }
+func (s *seqRecorder) StreamEnded()                  {}
+
+// Pause and Resume number their notifications in the order they changed the
+// voice, which is what lets a source drop one that arrives late.
+func TestStreamHeldSeqFollowsCallOrder(t *testing.T) {
+	m := NewMixer()
+	src := &seqRecorder{constant: 100}
+	h, _ := m.Stream(src)
+	m.Pause(h)
+	m.Resume(h)
+	m.Pause(h)
+	if got := fmt.Sprint(src.seqs); got != "[1 2 3]" {
+		t.Errorf("seqs = %s, want [1 2 3]", got)
+	}
+}

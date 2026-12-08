@@ -21,13 +21,18 @@ type AudioSources interface {
 }
 
 // StreamNotify is implemented by a stream source that wants to hear about its
-// stream's lifecycle. A host calls StreamHeld(true) on Pause and
-// StreamHeld(false) on Resume, and StreamEnded once on Stop or when it drops
-// the stream, without holding any lock of its own. A source that doesn't
+// stream's lifecycle. A host calls StreamHeld(true, seq) on Pause and
+// StreamHeld(false, seq) on Resume, and StreamEnded once on Stop or when it
+// drops the stream, without holding any lock of its own. A source that doesn't
 // implement it is never called, so an io.Closer passed to Stream is not
 // closed for its owner.
+//
+// seq rises with each Pause or Resume of one stream, in the order the host
+// applied them. Because the host notifies after releasing its lock, two
+// goroutines pausing and resuming one stream can deliver the calls in the
+// other order; a source keeps the state from the highest seq it has seen.
 type StreamNotify interface {
-	StreamHeld(held bool)
+	StreamHeld(held bool, seq uint64)
 	StreamEnded()
 }
 
@@ -39,6 +44,7 @@ type feedRing struct {
 	buf          []byte
 	r, n         int
 	closed, held bool
+	heldSeq      uint64        // the seq of the StreamHeld call held came from
 	space        chan struct{} // a wakeup for a waiting writer: the reader freed room
 	wake         chan struct{} // closed and replaced on StreamEnded and StreamHeld, waking every waiting writer
 	lastRead     time.Time
@@ -131,11 +137,15 @@ func (f *feedRing) write(ctx context.Context, b []byte) (closed, cancelled bool)
 	}
 }
 
-// StreamHeld implements StreamNotify.
-func (f *feedRing) StreamHeld(held bool) {
+// StreamHeld implements StreamNotify. A call older than the one already
+// applied arrived out of order and is dropped.
+func (f *feedRing) StreamHeld(held bool, seq uint64) {
 	f.mu.Lock()
-	f.held = held
-	f.broadcast()
+	if seq > f.heldSeq {
+		f.heldSeq = seq
+		f.held = held
+		f.broadcast()
+	}
 	f.mu.Unlock()
 }
 

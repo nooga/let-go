@@ -62,6 +62,9 @@ type voice struct {
 	// ends a held voice instead of leaving it held forever.
 	held, stopped bool
 	env           int
+	// heldSeq counts Pause and Resume calls, so a stream's source can order
+	// the notifications the mixer sends after releasing its lock.
+	heldSeq uint64
 
 	// edge is a tone's attack and release length: edgeFrames, or half the
 	// tone when it is shorter, so a short tone still rises and falls.
@@ -146,12 +149,15 @@ func (m *Mixer) Pause(h rt.AudioHandle) {
 	m.mu.Lock()
 	v := m.find(h)
 	ok := v != nil && !v.stopped
+	var seq uint64
 	if ok {
 		v.held = true
+		v.heldSeq++
+		seq = v.heldSeq
 	}
 	m.mu.Unlock()
 	if ok {
-		notifyHeld(v.src, true)
+		notifyHeld(v.src, true, seq)
 	}
 }
 
@@ -161,12 +167,15 @@ func (m *Mixer) Resume(h rt.AudioHandle) {
 	m.mu.Lock()
 	v := m.find(h)
 	ok := v != nil && !v.stopped
+	var seq uint64
 	if ok {
 		v.held = false
+		v.heldSeq++
+		seq = v.heldSeq
 	}
 	m.mu.Unlock()
 	if ok {
-		notifyHeld(v.src, false)
+		notifyHeld(v.src, false, seq)
 	}
 }
 
@@ -185,9 +194,9 @@ func (m *Mixer) Source(h rt.AudioHandle) io.Reader {
 // notifyHeld and notifyEnded tell a stream's source about its stream, if it
 // asks to know (rt.StreamNotify). Callers hold no mixer lock, so a source may
 // call back into the mixer.
-func notifyHeld(src io.Reader, held bool) {
+func notifyHeld(src io.Reader, held bool, seq uint64) {
 	if n, ok := src.(rt.StreamNotify); ok {
-		n.StreamHeld(held)
+		n.StreamHeld(held, seq)
 	}
 }
 
