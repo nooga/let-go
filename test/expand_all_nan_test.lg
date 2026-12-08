@@ -1,0 +1,26 @@
+;; expand-all must finish on a form that holds ##NaN.
+;;
+;; expand-fully macroexpanded until the result was = to its input. NaN is not
+;; = to itself, so a fully expanded (fn* [] ##NaN) never looked settled and the
+;; loop ran forever: lowering any fn that returns the literal hung.
+
+(ns test.expand-all-nan-test
+  (:require
+   [ir.passes.pipeline :as pipeline]
+   [test :refer :all]))
+
+(defn- nan? [x] (and (number? x) (NaN? x)))
+
+(deftest expand-all-finishes-on-a-nan-literal
+  (testing "a fn returning ##NaN"
+    (let [form (pipeline/expand-all '(fn [] ##NaN))]
+      (is (= 'fn* (first form)))
+      (is (nan? (last form)))))
+  (testing "an immediately invoked fn returning ##NaN"
+    (let [form (pipeline/expand-all '((fn [x] ##NaN) 1))]
+      (is (= 'fn* (ffirst form)))
+      (is (nan? (last (first form))))))
+  (testing "##NaN under a def"
+    (let [form (pipeline/expand-all '(def f (fn [] ##NaN)))]
+      (is (= 'def (first form)))
+      (is (nan? (last (last form)))))))
