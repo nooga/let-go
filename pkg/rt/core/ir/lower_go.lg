@@ -1554,11 +1554,29 @@
           :dec (gogen/binary "-" lhs (gogen/int-lit 1))
           :bit-not (gogen/unary "^" lhs))))))
 
+;; Deftype field registry: map {deftype-symbol -> #{field-name-string ...}}.
+;; Bound by pipeline.lg during namespace and method lowering so lower-dot-rhs
+;; emits a Go struct selector only when the deftype actually declares the field.
+(def ^:dynamic *deftype-fields* nil)
+
 (defn- lower-dot-rhs [f closed-exprs nid refs]
+  ;; A Go struct selector is valid only on a known deftype pointer whose struct
+  ;; declares the field. On any other receiver (a vm.Value) or missing field
+  ;; there is no field to select, so return nil and let the fn fall back. A
+  ;; param's type resolves as params-for resolves it: its inferred type, else
+  ;; the fn's :arg-types (a method's receiver).
   (let [obj-id   (nth refs 0)
-        field    (ir/aux nid f)]
-    (when-let [obj-expr (value-expr f closed-exprs obj-id)]
-      (gogen/field-sel obj-expr (go-name (name field))))))
+        field    (ir/aux nid f)
+        obj-t    (let [t (ir/type-of obj-id f)]
+                   (if (and (= :unknown t) (= :load-arg (ir/op obj-id f)))
+                     (let [arg-types (or (ir/fn-arg-types f) [])
+                           i         (ir/aux obj-id f)]
+                       (if (and (int? i) (< i (count arg-types))) (nth arg-types i) t))
+                     t))]
+    (when (and (dtype-go-type-spec obj-t)
+               (contains? (get *deftype-fields* (nth obj-t 1)) (name field)))
+      (when-let [obj-expr (value-expr f closed-exprs obj-id)]
+        (gogen/field-sel obj-expr (go-name (name field)))))))
 
 (defn- inst-rhs [f closed-exprs nid]
   (let [op   (ir/op nid f)
@@ -1923,6 +1941,13 @@
         (when (= (array-elem-kind (param-inferred-type f i))
                  (array-elem-kind (ir/type-of nid f)))
           (value-expr f closed-exprs nid))
+        ;; A *T deftype pointer slot has no call-site guard on recur; only a proven
+        ;; *T operand of the same type may enter the loop slot. Unproven vm.Value
+        ;; (nil, a field read) or a mismatched concrete type refuses lowering so
+        ;; the fn falls back instead of emitting an unguarded assert or bad Go.
+        (and (string? target-spec) (pos? (count target-spec)) (= \* (nth target-spec 0)))
+        (when (= target-spec arg-spec)
+          (value-expr f closed-exprs nid))
         (= target-spec arg-spec)   (value-expr f closed-exprs nid)
         (= target-spec "vm.Value") (box-as-value f closed-exprs nid)
         (= arg-spec "vm.Value")    (let [raw (value-expr f closed-exprs nid)]
@@ -2005,7 +2030,10 @@
   #{"vm.Value" "string" "int" "int64" "bool" "float64" "*vm.TypedArray"})
 
 (defn- supported-coercion-type? [t]
-  (contains? coercion-supported-types t))
+  (or (contains? coercion-supported-types t)
+      ;; *T deftype pointer: coerce-arg-to-type passes a proven *T through and
+      ;; guards a vm.Value with a comma-ok assert that falls to the trampoline.
+      (and (string? t) (pos? (count t)) (= \* (nth t 0)))))
 
   ;; Per-NS accumulator (an atom) of native-module Go import paths actually used.
   ;; nil at top level disables tracking. Bound by pipeline.lg's lower-ns-to-go.
@@ -2286,10 +2314,15 @@
        (= src-spec target-type)
        ;; typeinfer landed on the same Go type already — pass through.
        {:expr bare}
-       ;; *T (deftype) — devirtualized constructor/method calls prove the dtype
-       ;; upstream, so the pointer assert is sound.
+       ;; *T (deftype), arg not proven *T (a proven one passed through above).
+       ;; A vm.Value may hold another representation of a valid arg (a record,
+       ;; a bytecode-built instance), so guard with a comma-ok assert that
+       ;; falls to the trampoline, as for scalars; widen to vm.Value first so
+       ;; the assert is legal on a concrete boxed expr. Any other concrete
+       ;; source cannot be *T: bail.
        (and (string? target-type) (pos? (count target-type)) (= \* (nth target-type 0)))
-       {:expr (gogen/type-assert boxed (gogen/type target-type))}
+       (when (= src-spec "vm.Value")
+         {:guard {:boxed (vm-call "Value" [boxed]) :assert-spec target-type :conv nil}})
        ;; Unproven vm.Value into a typed scalar param: guarded runtime
        ;; coercion. The assert is only legal Go when the source expr is
        ;; interface-typed, i.e. src-spec vm.Value; a proven-mismatched
@@ -2324,8 +2357,10 @@
     (or (= result-type "int") (= result-type "int64"))
     (gogen/call (gogen/field-sel (gogen/ident "vm") "Int")     [result-expr])
     (= result-type "float64") (gogen/call (gogen/field-sel (gogen/ident "vm") "Float")   [result-expr])
-    ;; *vm.TypedArray already implements vm.Value.
+    ;; *vm.TypedArray already implements vm.Value, as does a *T deftype
+    ;; pointer through its embedded vm.RecordBase.
     (= result-type typed-array-spec) result-expr
+    (and (pos? (count result-type)) (= \* (nth result-type 0))) result-expr
     :else nil))
 
          ;; Set to an atom per-fn by lower-body; the call lowerings that emit a `callErr`
@@ -3990,9 +4025,10 @@
                     cont-stmts (lower-tree f closed-exprs cont-node)]
                 (when (and then-stmts else-stmts)
                   (let [if-stmt [(gogen/if-stmt nil cond-expr then-stmts else-stmts)]]
-                    (if cont-stmts
-                      (vec (concat inst-stmts if-stmt cont-stmts))
-                      (vec (concat inst-stmts if-stmt)))))))))
+                    ;; lower-tree returns [] for an absent continuation and
+                    ;; nil only when it fails, which must fail the whole fn.
+                    (when cont-stmts
+                      (vec (concat inst-stmts if-stmt cont-stmts)))))))))
 
         ;; keyword-dispatch chain folded by structurize → a Go type switch
         ;; guarding an inner string switch (sub-linear). Node: [:switch bid disc
@@ -4044,18 +4080,16 @@
                       sw-stmt [(gogen/type-switch-stmt kw-tag-name g-expr
                                  [keyword-clause nonkeyword-clause])]
                       cont-stmts (lower-tree f closed-exprs cont-node)]
-                  (if cont-stmts
-                    (vec (concat inst-stmts sw-stmt cont-stmts))
-                    (vec (concat inst-stmts sw-stmt))))))))
+                  (when cont-stmts
+                    (vec (concat inst-stmts sw-stmt cont-stmts))))))))
 
         :loop
         (let [[h body-node cont-node] args]
           (when-let [body-stmts (lower-tree f closed-exprs body-node)]
             (let [for-stmt [(gogen/for-stmt nil nil nil body-stmts)]
                   cont-stmts (lower-tree f closed-exprs cont-node)]
-              (if cont-stmts
-                (vec (concat for-stmt cont-stmts))
-                (vec for-stmt)))))
+              (when cont-stmts
+                (vec (concat for-stmt cont-stmts))))))
 
         ;; Edge copies for a :continue/:break are owned by the enclosing
         ;; :if/:seq node, which always emits emit-assignments-for-target for
