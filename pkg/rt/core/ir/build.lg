@@ -1309,9 +1309,15 @@
         ;; every iteration.
         loop-syms (set (mapv (fn [i] (nth bindings (* i 2))) (range n-slots)))
         known     (set (remove loop-syms (keys (current-locals-flat ctx))))
-        body-caps (vec (reduce (fn [acc bf] (into acc (captures-of bf known)))
-                               #{}
-                               body))
+        ;; Binding order, not the set's hash order: the captures become the
+        ;; header's block params, and a capture named by gensym (a when-let
+        ;; or cond temp) hashes by its counter-dependent name, so set order
+        ;; changes the param slots with the gensym counter. The name breaks
+        ;; ties between captures bound to one value.
+        body-caps (vec (sort-by (fn [sym] [(lookup-local ctx sym) (str sym)])
+                                (reduce (fn [acc bf] (into acc (captures-of bf known)))
+                                        #{}
+                                        body)))
         ;; Cheap-load captures (LoadArg/Var/Const/LoadClosed) don't need
         ;; block-arg threading in the loop header — the lowerer re-emits them
         ;; at use site as function-scoped locals.
