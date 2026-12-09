@@ -68,7 +68,14 @@ jobs:
           go-version-file: go.mod
 
       - name: Check generated manifest before regeneration
+        id: generated-manifest
         run: make check-generated-manifest
+
+      # A pull request from a fork gets a read-only token, so CI can't push the
+      # regenerated files back. Name the missing step and its commands instead.
+      - name: Explain stale generated files
+        if: failure() && steps.generated-manifest.outcome == 'failure'
+        run: scripts/explain-stale-generated.sh
 
       - name: Regenerate bundled bytecode
         run: go generate ./pkg/rt/
@@ -398,7 +405,11 @@ jobs:
         with:
           go-version-file: go.mod
       - name: make check-generated
+        id: check-generated
         run: make check-generated
+      - name: Explain stale generated files
+        if: failure() && steps.check-generated.outcome == 'failure'
+        run: scripts/explain-stale-generated.sh
 
   # Floor check on docs/**/*.md frontmatter for contributors who don't
   # have the pre-commit hook installed. The hook (run locally) handles
