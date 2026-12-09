@@ -478,25 +478,22 @@ lint-go:
 lint-comments: $(LG)
 	$(LG) scripts/lint.lg
 
-# Register the local git merge drivers for the generated artifacts (see
+# Register the local git merge driver for the generated bundle (see
 # .gitattributes). Merge drivers live in .git/config, which is not shared, so
-# each clone must run this once.
-#   * lgb   — regenerates pkg/rt/core_compiled.lgb from the merged .lg sources
-#             (scripts/git-merge-lgb.sh).
-#   * sums  — recomputes pkg/rt/generated.sums' digest from the merged sources
-#             (scripts/git-merge-sums.sh) so the signature is never stale.
+# each clone must run this once. The lgb driver regenerates
+# pkg/rt/core_compiled.lgb from the merged .lg sources (scripts/git-merge-lgb.sh).
 # NOTE: git merge drivers only fire on the plain-git merge path. jj does not run
-# them, so under jj both artifacts are reconciled by `make generate` post-rebase.
+# them, so under jj the bundle is reconciled by `make generate` post-rebase.
+# A clone that registered the retired `sums` driver can drop it with
+# `git config --remove-section merge.sums`.
 install-hooks:
 	git config merge.lgb.name "regenerate core_compiled.lgb from merged .lg sources"
 	git config merge.lgb.driver "scripts/git-merge-lgb.sh %O %A %B %L %P"
-	git config merge.sums.name "recompute generated.sums digest from merged sources"
-	git config merge.sums.driver "scripts/git-merge-sums.sh %O %A %B %L %P"
-	@echo "Registered the 'lgb' + 'sums' merge drivers (core_compiled.lgb / generated.sums)."
+	@echo "Registered the 'lgb' merge driver (core_compiled.lgb)."
 
 # Non-mutating front gate: fail before any target has a chance to refresh
-# pkg/rt/generated.sums. This catches the exact drift that a prior go generate
-# or lgbgen invocation would otherwise mask in CI.
+# pkg/rt/generated.manifest. This catches the exact drift that a prior go
+# generate or lgbgen invocation would otherwise mask in CI.
 # Both names collide with real filenames (`go build ./cmd/check-generated`
 # produces ./check-generated). Without .PHONY, a stray binary makes make report
 # the target up to date and exit 0 without running the gate.

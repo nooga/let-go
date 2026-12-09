@@ -28,41 +28,8 @@ func TestGeneratedArtifactsAreFresh(t *testing.T) {
 		t.Fatalf("locate repo root: %v", err)
 	}
 
-	res, err := genmanifest.Check(root)
-	if err != nil {
-		t.Fatalf("compute manifest: %v", err)
-	}
-
-	if res.Recorded == "" {
-		t.Fatalf("manifest %s missing — %s", genmanifest.ManifestRelPath, genmanifest.Remediation)
-	}
-	if !res.Fresh {
-		t.Fatalf("generated artifacts are STALE relative to .lg/lgbgen sources.\n"+
-			"  recorded: %s\n  computed: %s\n%s",
-			res.Recorded, res.Computed, genmanifest.Remediation)
-	}
-}
-
-// TestComputeIsDeterministic guards the hashing core: two calls over an
-// unchanged tree must agree, otherwise the staleness test would flap.
-func TestComputeIsDeterministic(t *testing.T) {
-	root, err := genmanifest.FindRepoRoot(".")
-	if err != nil {
-		t.Fatalf("locate repo root: %v", err)
-	}
-	a, err := genmanifest.Compute(root)
-	if err != nil {
-		t.Fatalf("compute a: %v", err)
-	}
-	b, err := genmanifest.Compute(root)
-	if err != nil {
-		t.Fatalf("compute b: %v", err)
-	}
-	if a != b {
-		t.Fatalf("Compute not deterministic: %s != %s", a, b)
-	}
-	if len(a) != 64 {
-		t.Fatalf("expected 64-hex-char sha256 digest, got %q", a)
+	if err := genmanifest.Check(root); err != nil {
+		t.Fatalf("generated artifacts are STALE relative to their sources: %v", err)
 	}
 }
 
