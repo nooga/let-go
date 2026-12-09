@@ -1190,9 +1190,13 @@
         else-form (first rest-form)  ; nil when (if test then) — else omitted
         f         (ctx-fn ctx)
         entry-blk (ctx-block ctx)
-        ;; Sort ALL current locals by InstId (parent-stack order).
+        ;; Sort ALL current locals by InstId (parent-stack order). Two locals
+        ;; can share an InstId (when-let binds its temp and then the name to
+        ;; one value); the name breaks the tie, since the map's own key order
+        ;; follows hashes, and a gensym's hash follows its counter-dependent
+        ;; name.
         locals-map (current-locals-flat ctx)
-        all-caps   (vec (sort-by (fn [sym] (get locals-map sym))
+        all-caps   (vec (sort-by (fn [sym] [(get locals-map sym) (str sym)])
                           (keys locals-map)))
         ;; Separate captures that can be re-emitted at any use site from
         ;; those that must reach the branches as block args (see
@@ -1309,9 +1313,15 @@
         ;; every iteration.
         loop-syms (set (mapv (fn [i] (nth bindings (* i 2))) (range n-slots)))
         known     (set (remove loop-syms (keys (current-locals-flat ctx))))
-        body-caps (vec (reduce (fn [acc bf] (into acc (captures-of bf known)))
-                               #{}
-                               body))
+        ;; Binding order, not the set's hash order: the captures become the
+        ;; header's block params, and a capture named by gensym (a when-let
+        ;; or cond temp) hashes by its counter-dependent name, so set order
+        ;; changes the param slots with the gensym counter. The name breaks
+        ;; ties between captures bound to one value.
+        body-caps (vec (sort-by (fn [sym] [(lookup-local ctx sym) (str sym)])
+                                (reduce (fn [acc bf] (into acc (captures-of bf known)))
+                                        #{}
+                                        body)))
         ;; Cheap-load captures (LoadArg/Var/Const/LoadClosed) don't need
         ;; block-arg threading in the loop header — the lowerer re-emits them
         ;; at use site as function-scoped locals.
