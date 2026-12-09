@@ -60,7 +60,7 @@ After editing any `pkg/rt/core/**/*.lg`, regenerate the artifacts the runtime
 actually loads:
 
 ```bash
-make generate        # rebuilds core_compiled.lgb + core_go_lowered/ + generated.sums
+make generate        # rebuilds core_compiled.lgb + core_go_lowered/ + generated.manifest
 make check-generated # content-based freshness check (checkout-safe)
 ```
 

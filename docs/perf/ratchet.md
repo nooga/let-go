@@ -89,8 +89,8 @@ It runs when the pushed range can change what it measures:
 - any file the toolchain says is **compiled into or embedded by** a package in
   the benchmark binaries — the IR and the VM **and everything they transitively
   depend on**;
-- `pkg/rt/generated.sums` and `pkg/rt/generated.manifest`, which belong to no
-  package but whose change means the generated artifacts were rebuilt;
+- `pkg/rt/generated.manifest`, which belongs to no package but whose change
+  means the generated artifacts were rebuilt;
 - `go.mod`, `go.sum`, `mise.toml`, which change generated code beneath every
   package (a Go version bump can move allocation counts by itself);
 - `test/compat/` and the `test/clojure-test-suite` submodule, which

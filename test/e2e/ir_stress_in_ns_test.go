@@ -51,6 +51,24 @@ func TestIRStressLowersEachDefnInItsInNsNamespace(t *testing.T) {
 		}
 	})
 
+	t.Run("a field read on the file's own deftype", func(t *testing.T) {
+		// get-px's param is typed by the deftype that alone declares px, which
+		// needs the namespace's deftype registries that lower-ns-to-go binds.
+		dir := t.TempDir()
+		src := `(ns stress.probe.dtype)
+(deftype Pt3 [px py])
+(defn get-px [p] (. p px))
+(defn mk [] (get-px (->Pt3 1 2)))
+`
+		if err := os.WriteFile(filepath.Join(dir, "probe.lg"), []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out := runStress(t, dir, "probe.lg")
+		if !strings.Contains(out, "Failed: 0") {
+			t.Fatalf("expected every fixture to lower, got:\n%s", out)
+		}
+	})
+
 	t.Run("the corpus file that switches namespaces", func(t *testing.T) {
 		// Two defns plus the two deftest bodies of the file's last segment,
 		// whose (clojure.core/require '[test :refer :all]) must run in that
@@ -60,6 +78,34 @@ func TestIRStressLowersEachDefnInItsInNsNamespace(t *testing.T) {
 			t.Fatalf("expected all 4 fixtures to lower, got:\n%s", out)
 		}
 	})
+}
+
+// TestIRStressTraceLowersADeftypeGetterAsLowerGoDoes: trace builds a fixture
+// with its namespace's deftype registries and infer-arg-types, as lower-go
+// does, so a getter that lower-go lowers traces as :lowered. It used to trace
+// as :fallback: without either, the receiver stays untyped and the field read
+// falls back.
+func TestIRStressTraceLowersADeftypeGetterAsLowerGoDoes(t *testing.T) {
+	bin := buildLG(t)
+	root := repoRoot(t)
+	dir := t.TempDir()
+	src := `(ns stress.probe.trace)
+(deftype Pt3 [px py])
+(defn get-px [p] (. p px))
+`
+	if err := os.WriteFile(filepath.Join(dir, "probe.lg"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(bin, "scripts/ir-stress.lg", "trace", dir, "probe.lg", "get-px")
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "LG_STRESS_PASSES=1")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("ir-stress trace: %v\n%s", err, out)
+	}
+	if !strings.Contains(string(out), "status=:lowered") {
+		t.Fatalf("expected get-px to trace as :lowered, got:\n%s", out)
+	}
 }
 
 // TestIRStressGateAcceptsZeroFailureBaseline: once every corpus form lowers, the

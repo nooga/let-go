@@ -607,11 +607,6 @@ func main() {
 	if targetGo {
 		compileToolsForLowering()
 		runGoTarget(goOutDir, codeDir, goOpts)
-		// Skip the manifest refresh when lowering into a throwaway codeDir —
-		// the canonical generated.sums must only move under a real regen.
-		if codeDir == "" && !goOpts.foreign() {
-			refreshManifest()
-		}
 		return
 	}
 	if targetBoth {
@@ -644,7 +639,6 @@ func writeBundle(outPath string, consts *vm.Consts, nsChunks map[string]*vm.Code
 
 	fmt.Printf("wrote %s (%d bytes, %d consts, %d namespaces)\n",
 		outPath, size, len(consts.Values()), len(nsChunks))
-	refreshManifest()
 }
 
 // writeFileAtomically writes path through a same-directory temporary file and
@@ -719,29 +713,6 @@ func syncDir(dir string) error {
 		return err
 	}
 	return d.Close()
-}
-
-// refreshManifest records the content digest of all .lg + lgbgen sources
-// into pkg/rt/generated.sums, so the genmanifest staleness test and the
-// check-generated CLI can tell whether committed artifacts still match the
-// sources on disk.
-func refreshManifest() {
-	root, err := genmanifest.FindRepoRoot(".")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "warning: skipping manifest refresh: %v\n", err)
-		return
-	}
-
-	digest, err := genmanifest.Compute(root)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "warning: computing manifest digest failed: %v\n", err)
-		return
-	}
-	if err := genmanifest.Write(root, digest); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: writing %s failed: %v\n", genmanifest.ManifestRelPath, err)
-		return
-	}
-	fmt.Printf("wrote %s (%s)\n", genmanifest.ManifestRelPath, digest[:12])
 }
 
 // nsToGoPkgName converts a let-go namespace name to a valid Go package name:
@@ -937,7 +908,7 @@ type goTargetOpts struct {
 }
 
 // foreign reports whether the tree is for a module other than let-go. Such a
-// tree gets no gogen_ir wireup files and no manifest refresh: both describe
+// tree gets no gogen_ir wireup files, which describe
 // let-go's own build.
 func (o goTargetOpts) foreign() bool {
 	return o.importPrefix != "" || len(o.onlyNS) > 0

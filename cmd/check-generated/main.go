@@ -10,12 +10,8 @@
 // Makefile's `check-generated` target performs full regeneration comparisons.
 // Content-based input checks are reliable across git/jj checkouts.
 //
-// With -write it instead recomputes the digest and rewrites the canonical
-// manifest (a light refresh — the digest only, no bundle/tree rebuild).
-// With -o PATH it writes the recomputed digest to PATH; that is how the
-// generated.sums git merge driver (scripts/git-merge-sums.sh) produces the
-// merged manifest at git's output path. Recomputing beats keep-current so
-// the signature never lands stale after a merge.
+// With -write-manifest it rewrites pkg/rt/generated.manifest from the sources
+// on disk, which `make generate` does after regenerating.
 package main
 
 import (
@@ -32,10 +28,6 @@ func main() {
 	staleList := flag.Bool("stale", false, "print outputs with stale input hashes (one per line) and exit")
 	needsGeneration := flag.Bool("needs-generation", false,
 		"print outputs with stale inputs or missing/incomplete generated files and exit")
-	writeCanonical := flag.Bool("write", false,
-		"recompute the source digest and rewrite the canonical manifest, then exit")
-	outPath := flag.String("o", "",
-		"recompute the source digest and write the manifest to this path (for the merge driver)")
 	goTool := flag.String("go", "", "Go executable used to resolve generator dependencies")
 	flag.Parse()
 	if *goTool != "" {
@@ -84,47 +76,9 @@ func main() {
 		return
 	}
 
-	// Regenerate modes: recompute the digest from the sources on disk and
-	// write it (canonical for -write, an arbitrary path for -o). No bundle
-	// or lowered-tree rebuild — the digest is a pure function of the sources.
-	if *writeCanonical || *outPath != "" {
-		digest, err := genmanifest.Compute(root)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "check-generated: %v\n", err)
-			os.Exit(2)
-		}
-		target := *outPath
-		if target == "" {
-			if err := genmanifest.Write(root, digest); err != nil {
-				fmt.Fprintf(os.Stderr, "check-generated: %v\n", err)
-				os.Exit(2)
-			}
-		} else if err := genmanifest.WriteTo(target, digest); err != nil {
-			fmt.Fprintf(os.Stderr, "check-generated: %v\n", err)
-			os.Exit(2)
-		}
-		fmt.Printf("check-generated: wrote manifest digest %s\n", digest[:12])
-		return
-	}
-
-	res, err := genmanifest.Check(root)
-	if err != nil {
+	if err := genmanifest.Check(root); err != nil {
 		fmt.Fprintf(os.Stderr, "check-generated: %v\n", err)
 		os.Exit(1)
 	}
-
-	if res.Recorded == "" {
-		fmt.Fprintf(os.Stderr, "check-generated: manifest %s missing.\n%s\n",
-			genmanifest.ManifestRelPath, genmanifest.Remediation)
-		os.Exit(1)
-	}
-	if !res.Fresh {
-		fmt.Fprintf(os.Stderr,
-			"check-generated: STALE — .lg/lgbgen sources changed without regeneration.\n"+
-				"  recorded: %s\n  computed: %s\n%s\n",
-			res.Recorded, res.Computed, genmanifest.Remediation)
-		os.Exit(1)
-	}
-
-	fmt.Println("check-generated: OK — generator input provenance matches committed manifests.")
+	fmt.Println("check-generated: OK — generator input provenance matches the committed manifest.")
 }

@@ -20,11 +20,7 @@ pkg/rt/zz_primitives_generated.go
 pkg/rt/corefns/zz_primitives_generated.go
 pkg/rt/core_compiled.lgb'
 
-# generated.sums is refreshed as a side effect of bundle generation. Preserve
-# it to keep this check non-mutating, but do not compare it here: the separate
-# check-generated-manifest gate validates the digest.
-preserved_files="$tracked_files
-pkg/rt/generated.sums"
+preserved_files="$tracked_files"
 
 tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/letgo-check-generated.XXXXXX") || exit 1
 stash_complete=0
