@@ -44,11 +44,12 @@ func (ec *ExecContext) Invoke1(fn Fn, a Value) (Value, error) {
 	case *NativeFn:
 		return f.invoke1(ec, a)
 	case *Func, *Closure:
-		var p PreparedCall
-		if ec.PrepareCallInto(&p, fn, 1) {
-			defer p.Release() // the frame goes back to the pool even if the callee panics
+		p := acquirePreparedCall()
+		if ec.PrepareCallInto(p, fn, 1) {
+			defer releasePreparedCall(p) // the frame goes back to the pool even if the callee panics
 			return p.Call1(a)
 		}
+		releasePreparedCall(p)
 	case *MultiArityFn:
 		variant, err := f.variantFor(f, 1)
 		if err != nil {
@@ -70,11 +71,12 @@ func (ec *ExecContext) Invoke2(fn Fn, a, b Value) (Value, error) {
 	case *NativeFn:
 		return f.invoke2(ec, a, b)
 	case *Func, *Closure:
-		var p PreparedCall
-		if ec.PrepareCallInto(&p, fn, 2) {
-			defer p.Release() // the frame goes back to the pool even if the callee panics
+		p := acquirePreparedCall()
+		if ec.PrepareCallInto(p, fn, 2) {
+			defer releasePreparedCall(p) // the frame goes back to the pool even if the callee panics
 			return p.Call2(a, b)
 		}
+		releasePreparedCall(p)
 	case *MultiArityFn:
 		variant, err := f.variantFor(f, 2)
 		if err != nil {
@@ -96,11 +98,12 @@ func (ec *ExecContext) Invoke3(fn Fn, a, b, c Value) (Value, error) {
 	case *NativeFn:
 		return f.invoke3(ec, a, b, c)
 	case *Func, *Closure:
-		var p PreparedCall
-		if ec.PrepareCallInto(&p, fn, 3) {
-			defer p.Release() // the frame goes back to the pool even if the callee panics
+		p := acquirePreparedCall()
+		if ec.PrepareCallInto(p, fn, 3) {
+			defer releasePreparedCall(p) // the frame goes back to the pool even if the callee panics
 			return p.Call3(a, b, c)
 		}
+		releasePreparedCall(p)
 	case *MultiArityFn:
 		variant, err := f.variantFor(f, 3)
 		if err != nil {
@@ -120,11 +123,12 @@ func (ec *ExecContext) Invoke4(fn Fn, a, b, c, d Value) (Value, error) {
 	case *NativeFn:
 		return f.invoke4(ec, a, b, c, d)
 	case *Func, *Closure:
-		var p PreparedCall
-		if ec.PrepareCallInto(&p, fn, 4) {
-			defer p.Release() // the frame goes back to the pool even if the callee panics
+		p := acquirePreparedCall()
+		if ec.PrepareCallInto(p, fn, 4) {
+			defer releasePreparedCall(p) // the frame goes back to the pool even if the callee panics
 			return p.Call4(a, b, c, d)
 		}
+		releasePreparedCall(p)
 	case *MultiArityFn:
 		variant, err := f.variantFor(f, 4)
 		if err != nil {
