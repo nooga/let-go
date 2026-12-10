@@ -145,7 +145,9 @@ func (ec *ExecContext) Invoke4(fn Fn, a, b, c, d Value) (Value, error) {
 // recovery as Invoke. A native of any other shape, or of another arity, takes
 // the slice path, which produces its usual error.
 func (l *NativeFn) invoke1(ec *ExecContext, a Value) (ret Value, err error) {
-	defer RecoverPanic(&err)
+	if recoverNativePanics {
+		defer RecoverPanic(&err)
+	}
 	switch f := l.fn.(type) {
 	case Invoker1:
 		return f.Invoke1(ec, a)
@@ -160,7 +162,9 @@ func (l *NativeFn) invoke1(ec *ExecContext, a Value) (ret Value, err error) {
 }
 
 func (l *NativeFn) invoke2(ec *ExecContext, a, b Value) (ret Value, err error) {
-	defer RecoverPanic(&err)
+	if recoverNativePanics {
+		defer RecoverPanic(&err)
+	}
 	switch f := l.fn.(type) {
 	case Invoker2:
 		return f.Invoke2(ec, a, b)
@@ -175,7 +179,9 @@ func (l *NativeFn) invoke2(ec *ExecContext, a, b Value) (ret Value, err error) {
 }
 
 func (l *NativeFn) invoke3(ec *ExecContext, a, b, c Value) (ret Value, err error) {
-	defer RecoverPanic(&err)
+	if recoverNativePanics {
+		defer RecoverPanic(&err)
+	}
 	switch f := l.fn.(type) {
 	case Invoker3:
 		return f.Invoke3(ec, a, b, c)
@@ -190,7 +196,9 @@ func (l *NativeFn) invoke3(ec *ExecContext, a, b, c Value) (ret Value, err error
 }
 
 func (l *NativeFn) invoke4(ec *ExecContext, a, b, c, d Value) (ret Value, err error) {
-	defer RecoverPanic(&err)
+	if recoverNativePanics {
+		defer RecoverPanic(&err)
+	}
 	switch f := l.fn.(type) {
 	case Invoker4:
 		return f.Invoke4(ec, a, b, c, d)
