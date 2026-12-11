@@ -364,45 +364,69 @@ func TestTinyGoBuildArgs(t *testing.T) {
 	const wasmPath = "/tmp/out/app.wasm"
 	tests := []struct {
 		name       string
+		panicMode  string
 		gc         string
 		buildTags  string
 		unwindNone bool
 		want       []string
 	}{
 		{
-			name: "defaults carry no -gc and no -tags",
+			name: "a trap build carries the trap tag and no -gc",
 			want: []string{"build", "-target=wasm", "-no-debug", "-opt=z", "-panic=trap",
+				"-stack-size=1MB", "-tags", "lg_panic_trap", "-o", wasmPath, "."},
+		},
+		{
+			name:      "a print build can recover, so it carries no trap tag",
+			panicMode: "print",
+			want: []string{"build", "-target=wasm", "-no-debug", "-opt=z", "-panic=print",
 				"-stack-size=1MB", "-o", wasmPath, "."},
 		},
 		{
 			name:      "build tags are forwarded",
 			buildTags: "gogen_ir",
 			want: []string{"build", "-target=wasm", "-no-debug", "-opt=z", "-panic=trap",
-				"-stack-size=1MB", "-tags", "gogen_ir", "-o", wasmPath, "."},
+				"-stack-size=1MB", "-tags", "gogen_ir,lg_panic_trap", "-o", wasmPath, "."},
 		},
 		{
 			name:      "several tags pass through as one comma-joined value",
 			buildTags: "gogen_ir,lg_profile",
 			want: []string{"build", "-target=wasm", "-no-debug", "-opt=z", "-panic=trap",
-				"-stack-size=1MB", "-tags", "gogen_ir,lg_profile", "-o", wasmPath, "."},
+				"-stack-size=1MB", "-tags", "gogen_ir,lg_profile,lg_panic_trap", "-o", wasmPath, "."},
+		},
+		{
+			name:      "a trap tag the caller already asked for is not repeated",
+			buildTags: "lg_panic_trap gogen_ir",
+			want: []string{"build", "-target=wasm", "-no-debug", "-opt=z", "-panic=trap",
+				"-stack-size=1MB", "-tags", "lg_panic_trap gogen_ir", "-o", wasmPath, "."},
+		},
+		{
+			name:      "a print build forwards the caller's tags unchanged",
+			panicMode: "print",
+			buildTags: "gogen_ir",
+			want: []string{"build", "-target=wasm", "-no-debug", "-opt=z", "-panic=print",
+				"-stack-size=1MB", "-tags", "gogen_ir", "-o", wasmPath, "."},
 		},
 		{
 			name:      "-gc and -tags coexist",
 			gc:        "precise",
 			buildTags: "gogen_ir",
 			want: []string{"build", "-target=wasm", "-no-debug", "-opt=z", "-panic=trap",
-				"-stack-size=1MB", "-gc=precise", "-tags", "gogen_ir", "-o", wasmPath, "."},
+				"-stack-size=1MB", "-gc=precise", "-tags", "gogen_ir,lg_panic_trap", "-o", wasmPath, "."},
 		},
 		{
 			name:       "-panic-unwind=none follows -panic",
 			unwindNone: true,
 			want: []string{"build", "-target=wasm", "-no-debug", "-opt=z", "-panic=trap",
-				"-panic-unwind=none", "-stack-size=1MB", "-o", wasmPath, "."},
+				"-panic-unwind=none", "-stack-size=1MB", "-tags", "lg_panic_trap", "-o", wasmPath, "."},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := tinyGoBuildArgs(wasmPath, "z", "trap", "1MB", tt.gc, tt.buildTags, tt.unwindNone)
+			panicMode := tt.panicMode
+			if panicMode == "" {
+				panicMode = "trap"
+			}
+			got := tinyGoBuildArgs(wasmPath, "z", panicMode, "1MB", tt.gc, tt.buildTags, tt.unwindNone)
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("tinyGoBuildArgs() =\n  %q\nwant\n  %q", got, tt.want)
 			}
