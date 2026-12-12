@@ -623,13 +623,19 @@ func tinyGoBuildArgs(wasmPath, optLevel, panicMode, stack, gc, buildTags string,
 // such a build, and the defer costs an allocation per call.
 const tinyGoPanicTrapTag = "lg_panic_trap"
 
-// joinBuildTags adds tag to a comma-joined -tags value unless it is there.
+// joinBuildTags adds tag to a -tags value unless it is there. It keeps the
+// value's own separator: tinygo, like go build, splits a value that contains
+// a space on spaces only, so a comma after a space-separated list would glue
+// tag to the list's last entry and lose both.
 func joinBuildTags(tags, tag string) string {
 	if wasmassets.HasBuildTag(tags, tag) {
 		return tags
 	}
 	if tags == "" {
 		return tag
+	}
+	if strings.Contains(tags, " ") {
+		return tags + " " + tag
 	}
 	return tags + "," + tag
 }

@@ -400,6 +400,14 @@ func TestTinyGoBuildArgs(t *testing.T) {
 				"-stack-size=1MB", "-tags", "lg_panic_trap gogen_ir", "-o", wasmPath, "."},
 		},
 		{
+			// tinygo splits a -tags value that contains a space on spaces
+			// only, so a comma here would glue the trap tag to lg_profile.
+			name:      "the trap tag joins a space-separated list with a space",
+			buildTags: "gogen_ir lg_profile",
+			want: []string{"build", "-target=wasm", "-no-debug", "-opt=z", "-panic=trap",
+				"-stack-size=1MB", "-tags", "gogen_ir lg_profile lg_panic_trap", "-o", wasmPath, "."},
+		},
+		{
 			name:      "a print build forwards the caller's tags unchanged",
 			panicMode: "print",
 			buildTags: "gogen_ir",
