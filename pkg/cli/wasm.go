@@ -597,6 +597,7 @@ func wasmBuildEnv(tmpDir string) []string {
 // defaulted and warned about by the caller; gc empty means "leave tinygo's".
 // unwindNone adds -panic-unwind=none; the caller decides it from the panic
 // mode and tinygo's build help, since tinygo before 0.44 rejects that value.
+// A trap build also carries tinyGoPanicTrapTag.
 func tinyGoBuildArgs(wasmPath, optLevel, panicMode, stack, gc, buildTags string, unwindNone bool) []string {
 	args := []string{"build",
 		"-target=wasm", "-no-debug", "-opt=" + optLevel, "-panic=" + panicMode}
@@ -607,10 +608,36 @@ func tinyGoBuildArgs(wasmPath, optLevel, panicMode, stack, gc, buildTags string,
 	if gc != "" {
 		args = append(args, "-gc="+gc)
 	}
+	if panicMode == "trap" {
+		buildTags = joinBuildTags(buildTags, tinyGoPanicTrapTag)
+	}
 	if buildTags != "" {
 		args = append(args, "-tags", buildTags)
 	}
 	return append(args, "-o", wasmPath, ".")
+}
+
+// tinyGoPanicTrapTag marks a tinygo build made with -panic=trap. tinygo sets
+// no build tag for its panic mode, and pkg/vm drops the native call paths'
+// recover defer under this tag (native_recover_trap.go): nothing recovers in
+// such a build, and the defer costs an allocation per call.
+const tinyGoPanicTrapTag = "lg_panic_trap"
+
+// joinBuildTags adds tag to a -tags value unless it is there. It keeps the
+// value's own separator: tinygo, like go build, splits a value that contains
+// a space on spaces only, so a comma after a space-separated list would glue
+// tag to the list's last entry and lose both.
+func joinBuildTags(tags, tag string) string {
+	if wasmassets.HasBuildTag(tags, tag) {
+		return tags
+	}
+	if tags == "" {
+		return tag
+	}
+	if strings.Contains(tags, " ") {
+		return tags + " " + tag
+	}
+	return tags + "," + tag
 }
 
 // tinyGoBuildEnv is the environment for the tinygo arm. tinygo has no -mod
