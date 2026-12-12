@@ -364,45 +364,77 @@ func TestTinyGoBuildArgs(t *testing.T) {
 	const wasmPath = "/tmp/out/app.wasm"
 	tests := []struct {
 		name       string
+		panicMode  string
 		gc         string
 		buildTags  string
 		unwindNone bool
 		want       []string
 	}{
 		{
-			name: "defaults carry no -gc and no -tags",
+			name: "a trap build carries the trap tag and no -gc",
 			want: []string{"build", "-target=wasm", "-no-debug", "-opt=z", "-panic=trap",
+				"-stack-size=1MB", "-tags", "lg_panic_trap", "-o", wasmPath, "."},
+		},
+		{
+			name:      "a print build can recover, so it carries no trap tag",
+			panicMode: "print",
+			want: []string{"build", "-target=wasm", "-no-debug", "-opt=z", "-panic=print",
 				"-stack-size=1MB", "-o", wasmPath, "."},
 		},
 		{
 			name:      "build tags are forwarded",
 			buildTags: "gogen_ir",
 			want: []string{"build", "-target=wasm", "-no-debug", "-opt=z", "-panic=trap",
-				"-stack-size=1MB", "-tags", "gogen_ir", "-o", wasmPath, "."},
+				"-stack-size=1MB", "-tags", "gogen_ir,lg_panic_trap", "-o", wasmPath, "."},
 		},
 		{
 			name:      "several tags pass through as one comma-joined value",
 			buildTags: "gogen_ir,lg_profile",
 			want: []string{"build", "-target=wasm", "-no-debug", "-opt=z", "-panic=trap",
-				"-stack-size=1MB", "-tags", "gogen_ir,lg_profile", "-o", wasmPath, "."},
+				"-stack-size=1MB", "-tags", "gogen_ir,lg_profile,lg_panic_trap", "-o", wasmPath, "."},
+		},
+		{
+			name:      "a trap tag the caller already asked for is not repeated",
+			buildTags: "lg_panic_trap gogen_ir",
+			want: []string{"build", "-target=wasm", "-no-debug", "-opt=z", "-panic=trap",
+				"-stack-size=1MB", "-tags", "lg_panic_trap gogen_ir", "-o", wasmPath, "."},
+		},
+		{
+			// tinygo splits a -tags value that contains a space on spaces
+			// only, so a comma here would glue the trap tag to lg_profile.
+			name:      "the trap tag joins a space-separated list with a space",
+			buildTags: "gogen_ir lg_profile",
+			want: []string{"build", "-target=wasm", "-no-debug", "-opt=z", "-panic=trap",
+				"-stack-size=1MB", "-tags", "gogen_ir lg_profile lg_panic_trap", "-o", wasmPath, "."},
+		},
+		{
+			name:      "a print build forwards the caller's tags unchanged",
+			panicMode: "print",
+			buildTags: "gogen_ir",
+			want: []string{"build", "-target=wasm", "-no-debug", "-opt=z", "-panic=print",
+				"-stack-size=1MB", "-tags", "gogen_ir", "-o", wasmPath, "."},
 		},
 		{
 			name:      "-gc and -tags coexist",
 			gc:        "precise",
 			buildTags: "gogen_ir",
 			want: []string{"build", "-target=wasm", "-no-debug", "-opt=z", "-panic=trap",
-				"-stack-size=1MB", "-gc=precise", "-tags", "gogen_ir", "-o", wasmPath, "."},
+				"-stack-size=1MB", "-gc=precise", "-tags", "gogen_ir,lg_panic_trap", "-o", wasmPath, "."},
 		},
 		{
 			name:       "-panic-unwind=none follows -panic",
 			unwindNone: true,
 			want: []string{"build", "-target=wasm", "-no-debug", "-opt=z", "-panic=trap",
-				"-panic-unwind=none", "-stack-size=1MB", "-o", wasmPath, "."},
+				"-panic-unwind=none", "-stack-size=1MB", "-tags", "lg_panic_trap", "-o", wasmPath, "."},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := tinyGoBuildArgs(wasmPath, "z", "trap", "1MB", tt.gc, tt.buildTags, tt.unwindNone)
+			panicMode := tt.panicMode
+			if panicMode == "" {
+				panicMode = "trap"
+			}
+			got := tinyGoBuildArgs(wasmPath, "z", panicMode, "1MB", tt.gc, tt.buildTags, tt.unwindNone)
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("tinyGoBuildArgs() =\n  %q\nwant\n  %q", got, tt.want)
 			}
@@ -510,5 +542,38 @@ func TestTinyGoBuildEnv(t *testing.T) {
 				t.Errorf("tinyGoBuildEnv() =\n  %q\nwant\n  %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// preparedWasmBuild clears the hand-off variables once it reads them, so the
+// go build lg -w runs never sees them, and accepts only a directory holding
+// what lg compile writes there: go.mod, or the marker in a caller's module.
+func TestPreparedWasmBuildClearsTheHandOff(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv(preparedDirEnv, dir)
+	t.Setenv(preparedModuleEnv, "")
+	if _, err := preparedWasmBuild("", "app/-main"); err == nil || !strings.Contains(err.Error(), "has no go.mod") {
+		t.Fatalf("unprepared dir: got %v, want a no go.mod error", err)
+	}
+	if os.Getenv(preparedDirEnv) != "" || os.Getenv(preparedModuleEnv) != "" {
+		t.Fatal("the hand-off variables are still set after an error")
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module m\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(preparedDirEnv, dir)
+	p, err := preparedWasmBuild("", "app/-main")
+	if err != nil || p == nil || p.dir != dir || p.callerModule {
+		t.Fatalf("prepared dir: got %+v, %v", p, err)
+	}
+	if os.Getenv(preparedDirEnv) != "" {
+		t.Fatal("the hand-off variable is still set after a prepared build")
+	}
+
+	t.Setenv(preparedDirEnv, dir)
+	t.Setenv(preparedModuleEnv, "1")
+	if _, err := preparedWasmBuild("", "app/-main"); err == nil || !strings.Contains(err.Error(), generatedMarker) {
+		t.Fatalf("caller module without the marker: got %v", err)
 	}
 }

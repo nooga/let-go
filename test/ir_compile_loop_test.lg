@@ -200,3 +200,32 @@
              (try (eval '(defn fnrecur-ok-probe [n] (if (< n 0) :done (recur (dec n)))))
                   :ok (catch _ :threw)))))
     (is (= :done (eval '(fnrecur-ok-probe 3))))))
+
+;; Loop scope (#1036). A loop var shadows an outer local of the same name for
+;; the loop only: an if in the body rebinding the loop var must not copy it out
+;; over the outer local. And loop bindings are sequential, as let's are: an
+;; init sees the loop vars bound before it. Each defn compiles strictly, so a
+;; fallback to the VM fails the test, and runs against its VM twin. Only def
+;; forms take the IR path, so each case is a defn.
+(def loop-scope-outer 42)
+(defn- loop-scope-mk [n] (vec (range n)))
+
+(def loop-scope-cases
+  [['[x] '(let [n (loop [x 0] (if (< x 3) (recur (inc x)) x))] [x n]) [10]]
+   ['[] '(let [n (loop [loop-scope-outer 0]
+                   (if (< loop-scope-outer 3) (recur (inc loop-scope-outer)) loop-scope-outer))]
+           [n loop-scope-outer]) []]
+   ['[] '(let [i 10] (loop [i 0] (if (< i 3) (recur (inc i)) i)) i) []]
+   ['[x] '(loop [x 1 y (+ x 100)] [x y]) [10]]
+   ['[] '(loop [a 5 b a] [a b]) []]
+   ['[x] '(loop [x 1 x (inc x)] x) [10]]
+   ['[c] '(loop [v (loop-scope-mk 2) w (if c (count v) 0) k 0]
+            (if (< k 2) (recur (conj v k) w (inc k)) [v w])) [true]]])
+
+(deftest ir-compile-loop-scope
+  (doseq [[params body args] loop-scope-cases]
+    (testing (pr-str body)
+      (let [vm-f @(eval (list 'defn 'loop-scope-vm params body))
+            ir-f @(binding [*ir-compile* true *ir-compile-strict* true]
+                    (eval (list 'defn 'loop-scope-ir params body)))]
+        (is (= (apply vm-f args) (apply ir-f args)))))))

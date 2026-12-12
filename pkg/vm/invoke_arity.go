@@ -44,11 +44,12 @@ func (ec *ExecContext) Invoke1(fn Fn, a Value) (Value, error) {
 	case *NativeFn:
 		return f.invoke1(ec, a)
 	case *Func, *Closure:
-		var p PreparedCall
-		if ec.PrepareCallInto(&p, fn, 1) {
-			defer p.Release() // the frame goes back to the pool even if the callee panics
+		p := acquirePreparedCall()
+		if ec.PrepareCallInto(p, fn, 1) {
+			defer releasePreparedCall(p) // the frame goes back to the pool even if the callee panics
 			return p.Call1(a)
 		}
+		releasePreparedCall(p)
 	case *MultiArityFn:
 		variant, err := f.variantFor(f, 1)
 		if err != nil {
@@ -70,11 +71,12 @@ func (ec *ExecContext) Invoke2(fn Fn, a, b Value) (Value, error) {
 	case *NativeFn:
 		return f.invoke2(ec, a, b)
 	case *Func, *Closure:
-		var p PreparedCall
-		if ec.PrepareCallInto(&p, fn, 2) {
-			defer p.Release() // the frame goes back to the pool even if the callee panics
+		p := acquirePreparedCall()
+		if ec.PrepareCallInto(p, fn, 2) {
+			defer releasePreparedCall(p) // the frame goes back to the pool even if the callee panics
 			return p.Call2(a, b)
 		}
+		releasePreparedCall(p)
 	case *MultiArityFn:
 		variant, err := f.variantFor(f, 2)
 		if err != nil {
@@ -96,11 +98,12 @@ func (ec *ExecContext) Invoke3(fn Fn, a, b, c Value) (Value, error) {
 	case *NativeFn:
 		return f.invoke3(ec, a, b, c)
 	case *Func, *Closure:
-		var p PreparedCall
-		if ec.PrepareCallInto(&p, fn, 3) {
-			defer p.Release() // the frame goes back to the pool even if the callee panics
+		p := acquirePreparedCall()
+		if ec.PrepareCallInto(p, fn, 3) {
+			defer releasePreparedCall(p) // the frame goes back to the pool even if the callee panics
 			return p.Call3(a, b, c)
 		}
+		releasePreparedCall(p)
 	case *MultiArityFn:
 		variant, err := f.variantFor(f, 3)
 		if err != nil {
@@ -120,11 +123,12 @@ func (ec *ExecContext) Invoke4(fn Fn, a, b, c, d Value) (Value, error) {
 	case *NativeFn:
 		return f.invoke4(ec, a, b, c, d)
 	case *Func, *Closure:
-		var p PreparedCall
-		if ec.PrepareCallInto(&p, fn, 4) {
-			defer p.Release() // the frame goes back to the pool even if the callee panics
+		p := acquirePreparedCall()
+		if ec.PrepareCallInto(p, fn, 4) {
+			defer releasePreparedCall(p) // the frame goes back to the pool even if the callee panics
 			return p.Call4(a, b, c, d)
 		}
+		releasePreparedCall(p)
 	case *MultiArityFn:
 		variant, err := f.variantFor(f, 4)
 		if err != nil {
@@ -141,7 +145,9 @@ func (ec *ExecContext) Invoke4(fn Fn, a, b, c, d Value) (Value, error) {
 // recovery as Invoke. A native of any other shape, or of another arity, takes
 // the slice path, which produces its usual error.
 func (l *NativeFn) invoke1(ec *ExecContext, a Value) (ret Value, err error) {
-	defer RecoverPanic(&err)
+	if recoverNativePanics {
+		defer RecoverPanic(&err)
+	}
 	switch f := l.fn.(type) {
 	case Invoker1:
 		return f.Invoke1(ec, a)
@@ -156,7 +162,9 @@ func (l *NativeFn) invoke1(ec *ExecContext, a Value) (ret Value, err error) {
 }
 
 func (l *NativeFn) invoke2(ec *ExecContext, a, b Value) (ret Value, err error) {
-	defer RecoverPanic(&err)
+	if recoverNativePanics {
+		defer RecoverPanic(&err)
+	}
 	switch f := l.fn.(type) {
 	case Invoker2:
 		return f.Invoke2(ec, a, b)
@@ -171,7 +179,9 @@ func (l *NativeFn) invoke2(ec *ExecContext, a, b Value) (ret Value, err error) {
 }
 
 func (l *NativeFn) invoke3(ec *ExecContext, a, b, c Value) (ret Value, err error) {
-	defer RecoverPanic(&err)
+	if recoverNativePanics {
+		defer RecoverPanic(&err)
+	}
 	switch f := l.fn.(type) {
 	case Invoker3:
 		return f.Invoke3(ec, a, b, c)
@@ -186,7 +196,9 @@ func (l *NativeFn) invoke3(ec *ExecContext, a, b, c Value) (ret Value, err error
 }
 
 func (l *NativeFn) invoke4(ec *ExecContext, a, b, c, d Value) (ret Value, err error) {
-	defer RecoverPanic(&err)
+	if recoverNativePanics {
+		defer RecoverPanic(&err)
+	}
 	switch f := l.fn.(type) {
 	case Invoker4:
 		return f.Invoke4(ec, a, b, c, d)

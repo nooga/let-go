@@ -26,7 +26,8 @@
   ;; happens to pull ir.data in first (e.g. it breaks under -tags bootstrap when
   ;; gogen is required ahead of this ns). Mirrors ir.build.
   (:require
-   [ir.data]))
+   [ir.data]
+   [ir.passes.legalize :refer [legalize-for-stack!]]))
 
 (declare lower)
 
@@ -51,7 +52,7 @@
 
 ;; --- state helpers ---------------------------------------------------
 
-(defn- new-lowerer [f]
+(defn- new-lowerer [f normalize]
   "Construct the lowerer state. uses is the def→use index, computed
    eagerly so seeding use-count and the cross-block check share work."
   (let [uses    (ir/uses f)
@@ -91,7 +92,10 @@
            ;; Exact junk each pred reported per target (nil = none yet);
            ;; disagreement aborts lowering — see record-block-junk!.
            :block-junk-seen {}
-           :current-block 0})))
+           :current-block 0
+           ;; Blocks every :branch must enter through OP_RECUR (junk 0), set
+           ;; by lower's retry after a junk-below mismatch on that block.
+           :normalize normalize})))
 
 ;; Field accessors that read the atom — keep call sites tidy.
 (defn- f-of [l]           (:f @l))
@@ -110,8 +114,11 @@
 (defn- set-block-ip! [l bid ip]
   (swap! l update :block-ips (fn [v] (assoc v bid ip))))
 
+(declare bump-max-stack!)
+
 (defn- set-stack-sp! [l sp]
-  (swap! l assoc :stack-sp sp))
+  (swap! l assoc :stack-sp sp)
+  (bump-max-stack! l))
 
 (defn- bump-stack-sp! [l delta]
   (swap! l update :stack-sp + delta))
@@ -153,7 +160,7 @@
       (when (not= cur junk)
         (throw (ex-info (str "ir/lower: junk-below mismatch for block " bid
                              " (" cur " vs " junk "); unsupported shape")
-                        {:fn :lower :type (type bid) :value bid}))))))
+                        {:fn :lower :type (type bid) :value bid :junk-block bid :junk-fn (:f @l)}))))))
 
 (defn- bump-max-stack! [l]
   "If current runtime SP (= lower-sp + current block's junk-below)
@@ -387,7 +394,9 @@
 (def ^:private ir-effectful-ops
   ;; Ops that can change a var's root between a load and a later use. Pure
   ;; arith/const/closure/load ops cannot, so re-emit stays sound across them.
-  #{:call :tail-call :set-var :def})
+  ;; :try runs its body and handler closures, and :dot can call back into
+  ;; let-go, so either can rebind a var.
+  #{:call :tail-call :set-var :def :try :dot})
 
 (defn- block-index-map [insts]
   "nid -> position within a block's inst vector."
@@ -402,42 +411,33 @@
       (contains? ir-effectful-ops (ir/op (nth insts j) f)) true
       :else (recur (inc j)))))
 
-(defn- callee-only-use? [f nid uid]
-  "True when nid is used by uid ONLY as the callee (ref 0) of a call. Such a
-   load re-resolves at call time rather than being snapshotted as a value, so it
-   is outside the value-load semantics this crossing check guards."
-  (and (contains? #{:call :tail-call} (ir/op uid f))
-       (let [refs (ir/refs uid f)]
-         (and (pos? (count refs))
-              (= nid (first refs))
-              (not (some (fn [r] (= r nid)) (rest refs)))))))
-
 (defn- load-var-crosses-effect? [l nid]
   "True when a :load-var is live across an effectful op and must therefore be
    materialized once rather than re-emitted. Conservative: any cross-block use
    forces materialize (the effect could sit on the intervening path); a
    same-block use forces it only when an effectful inst lies strictly between
-   the def and the use."
+   the def and the use. A callee use is no exception: the default compiler
+   loads the callee before evaluating the args, so a load re-emitted at a
+   call after an effect reads a var the effect may have redefined."
   (let [f (f-of l)]
     (and (= :load-var (ir/op nid f))
-         (let [dblk  (ir/block-of nid f)
-               insts (vec (ir/block-insts dblk f))
-               idx   (block-index-map insts)
-               di    (get idx nid)
-               uses  (:uses @l)
-               us    (when (< nid (count uses)) (nth uses nid))]
-           (if (or (nil? di) (nil? us) (ir/uses-empty? us))
+         (let [uses (:uses @l)
+               us   (when (< nid (count uses)) (nth uses nid))]
+           (if (or (nil? us) (ir/uses-empty? us))
              false
-             (let [crosses (atom false)]
+             (let [dblk    (ir/block-of nid f)
+                   crosses (atom false)]
                (ir/uses-for-each
                  us
                  (fn [uid]
-                   (when (and (not @crosses)
-                              (not (callee-only-use? f nid uid)))
+                   (when (not @crosses)
                      (if (not= (ir/block-of uid f) dblk)
                        (reset! crosses true)
-                       (let [ui (get idx uid)]
-                         (when (and ui (> ui di)
+                       (let [insts (vec (ir/block-insts dblk f))
+                             idx   (block-index-map insts)
+                             di    (get idx nid)
+                             ui    (get idx uid)]
+                         (when (and di ui (> ui di)
                                     (effect-strictly-between? insts f di ui))
                            (reset! crosses true)))))))
                @crosses))))))
@@ -486,9 +486,21 @@
 
 ;; --- materialize -----------------------------------------------------
 
+(defn- fn-literal-const-index! [l nid aux]
+  "Chunk const index of fn literal nid, interned once per lowering. A fn
+   literal has identity, and use-count counts USERS, not uses — (f g g) has one
+   user — so a literal can be re-emitted more than once; each must load the
+   same *vm.Func, not a fresh one from another template-value."
+  (or (get (:fn-literal-consts @l) nid)
+      (let [idx (ir/chunk-intern-const (chunk-of l) (template-value aux))]
+        (swap! l assoc-in [:fn-literal-consts nid] idx)
+        idx)))
+
 (defn- emit-load! [l nid op aux]
   (let [arg (case op
-              :const (ir/chunk-intern-const (chunk-of l) (template-value aux))
+              :const (if (ir/fn-literal-const? nid (f-of l))
+                       (fn-literal-const-index! l nid aux)
+                       (ir/chunk-intern-const (chunk-of l) (template-value aux)))
               :load-var (ir/chunk-intern-const (chunk-of l) aux)
               :load-arg (int aux)
               :load-closed (int aux)
@@ -505,19 +517,99 @@
     (bump-stack-sp! l 1)
     (bump-max-stack! l)))
 
+(declare emit-inst!)
+
 (defn- materialize! [l nid]
-  "Ensure nid's value is on top of the stack. Three paths:
+  "Ensure nid's value is on top of the stack. Four paths:
      1. Already on top AND last use → no emission.
      2. Tracked on stack → emit DUP_NTH from the tracked slot.
-     3. Untracked (cheap-skip fallback) → re-emit the cheap load inline."
+     3. Sunk (see sink-set) → emit it here, at its one use, operands first.
+     4. Untracked (cheap-skip fallback) → re-emit the cheap load inline."
   (let [f (f-of l)
         pos (value-pos-of l nid)]
-    (if pos
+    (cond
+      pos
       (if (and (= pos (dec (stack-sp l)))
                (= 1 (use-count-of l nid)))
         nil  ; already on top, last use, consumer pops in place
         (duplicate-slot! l pos))
+      (and (contains? (:sunk @l) nid)
+           (not (ir/op-cheap-load? (ir/op nid f))))
+      (emit-inst! l nid)
+      :else
       (emit-load! l nid (ir/op nid f) (ir/aux nid f)))))
+
+(defn- patch-offset! [c op-ip slot target-ip]
+  "Patch the word at op-ip+slot with target-ip's offset from op-ip — the
+   convention of OP_JUMP and of OP_TRY_PUSH's catch and finally slots."
+  (ir/chunk-update! c (+ op-ip slot) (- target-ip op-ip)))
+
+(defn- emit-try-catch! [l try-ip s0 handler-pos finally?]
+  "Catch arm: the VM has reset to savedSP (= s0) and pushed the error, which
+   becomes the handler's argument."
+  (let [c (chunk-of l)]
+    (patch-offset! c try-ip 1 (ir/chunk-length c))
+    (set-stack-sp! l (inc s0))
+    (duplicate-slot! l handler-pos)
+    (duplicate-slot! l s0)
+    (emit-with-arg! l nil :call 1)
+    (bump-stack-sp! l -1)
+    (ir/chunk-emit-pop-n c (stack-sp l) 1)
+    (bump-stack-sp! l -1)
+    ;; With a finally, the handler outlived catch entry; retire it.
+    (when finally?
+      (ir/chunk-emit-try-pop c (stack-sp l)))))
+
+(defn- emit-try-finally! [l try-ip jump-ip s0 finally-pos]
+  "Finally arm, entered at s0+1 on every path: over the try/catch result, or
+   over the VM's placeholder after an abnormal entry."
+  (let [c      (chunk-of l)
+        fin-ip (ir/chunk-length c)]
+    (patch-offset! c try-ip 2 fin-ip)
+    (patch-offset! c jump-ip 1 fin-ip)
+    (set-stack-sp! l (inc s0))
+    (duplicate-slot! l finally-pos)
+    (emit-with-arg! l nil :call 0)
+    (ir/chunk-emit-pop c (stack-sp l))
+    (bump-stack-sp! l -1)
+    (ir/chunk-emit-finally-end c (stack-sp l) (- fin-ip (ir/chunk-length c)))))
+
+(defn- lower-try! [l nid]
+  "Lower a :try whose closures (body, then optional handler, then optional
+   finally) sit on top of the stack. Emits the bytecode compiler's
+   tryCompiler layout, invoking the closures instead of inline code:
+
+     TRY_PUSH catch fin
+       DUP body; INVOKE 0
+     TRY_POP; JUMP fin|after
+     catch:  [err] DUP handler; DUP err; INVOKE 1; POP_N 1; TRY_POP if fin
+     fin:    DUP finally; INVOKE 0; POP; FINALLY_END
+     after:  POP_N n          ; drop the closures, keep the result"
+  (let [f        (f-of l)
+        c        (chunk-of l)
+        aux      (ir/aux nid f)
+        handler? (:has-handler aux)
+        finally? (:has-finally aux)
+        n        (count (ir/refs nid f))
+        s0       (stack-sp l)
+        base     (- s0 n)]                   ; position of the body closure
+    (record-source-info! l nid)
+    (if (not (or handler? finally?))
+      ;; Unguarded: the body closure is alone on top; call it in place.
+      (emit-with-arg! l nil :call 0)
+      (let [try-ip  (ir/chunk-emit-try-push c s0)
+            _       (duplicate-slot! l base)
+            _       (emit-with-arg! l nil :call 0)
+            _       (ir/chunk-emit-try-pop c (stack-sp l))
+            jump-ip (dec (emit-placeholder! l nil :branch))]
+        (when handler?
+          (emit-try-catch! l try-ip s0 (inc base) finally?))
+        (if finally?
+          (emit-try-finally! l try-ip jump-ip s0 (+ base (if handler? 2 1)))
+          (patch-offset! c jump-ip 1 (ir/chunk-length c)))
+        (set-stack-sp! l (inc s0))
+        (ir/chunk-emit-pop-n c (stack-sp l) n)
+        (set-stack-sp! l (inc base))))))
 
 ;; --- per-op emission -------------------------------------------------
 
@@ -537,7 +629,7 @@
       (:add :sub :mul :bit-and :bit-or :bit-xor :bit-and-not
         :bit-shift-left :bit-shift-right :unsigned-bit-shift-right
         :unchecked-add :unchecked-sub :unchecked-mul
-        :quot :lt :lte :gt :gte :eq)
+        :quot :div :lt :lte :gt :gte :eq)
       (do (emit! l nid op)
           (bump-stack-sp! l -1))  ; 2→1
 
@@ -609,7 +701,8 @@
           ;; into a target entered clean (a LICM-threaded loop's back edge).
           (or (pos? drop-count)
               (and (pos? cur-junk)
-                   (= 0 (get (:block-junk-seen @l) target))))
+                   (or (= 0 (get (:block-junk-seen @l) target))
+                       (contains? (:normalize @l) target))))
           (let [;; The emitted drop must empty the RUNTIME stack down to
                 ;; the args: runtime SP = lowerer SP + this block's
                 ;; junk-below, so cur-junk is added to `ignore`. Without
@@ -672,6 +765,9 @@
       :push-closed
       (do (emit! l nid :push-closed)
           (bump-stack-sp! l -1))  ; 2 in, 1 out
+
+      :try
+      (lower-try! l nid)  ; n closures in, 1 out
 
       (throw (ex-info (str "ir/lower: unsupported op for lowering: " op) {:fn :lower :type (type op) :value op})))))
 
@@ -790,6 +886,131 @@
     (let [tt (ir/cond-target-true (ir/aux term (f-of l)))]
       (not (some (fn [a] (= a cond-ref)) (ir/branch-target-args tt))))))
 
+;; --- sinking single-use values -----------------------------------------
+;;
+;; The body walk emits each Inst where it sits, so a value used once lands in
+;; its own slot and its user then copies it back up with DUP_NTH — and a loop's
+;; recur, whose args were computed first, copies every arg and drops the
+;; originals. The plain compiler emits each expression as a tree instead, so
+;; operands arrive on top in order and are consumed in place. A sunk value is
+;; emitted by materialize! at its one use, operands first: the same tree shape.
+;;
+;; Sinking moves an Inst later in the block, so it is allowed only when the
+;; block's emission order is unchanged: every Inst that emits code, sunk or
+;; not, runs in the same relative order as in the block. No effect and no throw
+;; moves past another.
+
+(def ^:private sinkable-ops
+  #{:add :sub :mul :bit-and :bit-or :bit-xor :bit-and-not
+    :bit-shift-left :bit-shift-right :unsigned-bit-shift-right
+    :unchecked-add :unchecked-sub :unchecked-mul
+    :quot :div :lt :lte :gt :gte :eq :inc :dec :bit-not :call})
+
+(defn- unique-in? [ops r]
+  (loop [i 0 seen 0]
+    (cond
+      (> seen 1) false
+      (>= i (count ops)) (= 1 seen)
+      :else (recur (inc i) (if (= (nth ops i) r) (inc seen) seen)))))
+
+(defn- sink-step
+  "Try to sink `ops` (the operands of `u`, at event index `idx`) into `u`.
+   Walks `ops` right-to-left from cursor `c = (dec idx)`:
+   - An operand not in `idx-of` (:block-arg, cheap-deferred, cross-block cheap)
+     leaves `c` unchanged.
+   - A multi-user operand in `idx-of` (use-count > 1) must precede the sunk
+     suffix (`r-idx <= c`); leaves `c` unchanged.
+   - A single-user operand in `idx-of` (use-count == 1) must sit at `r-idx == c`.
+     If it is in `tree-ok` and unique in `ops`, it sinks into `u` and advances
+     `c` to `(dec (get starts r))`. Otherwise it may stay in place only when it
+     is `u`'s first operand (`j == 0`, so it sits at `sp - 1` when `u` starts)
+     and is unique in `ops`; `u` itself is then not `tree-ok`.
+   Returns `[sunk start-idx all-sunk?]`."
+  [l idx-of starts tree-ok sunk ops idx]
+  (loop [j (dec (count ops))
+         c (dec idx)
+         to-sink []]
+    (if (neg? j)
+      [(into sunk to-sink) (inc c) true]
+      (let [r     (nth ops j)
+            r-idx (get idx-of r)]
+        (cond
+          (nil? r-idx)
+          (recur (dec j) c to-sink)
+
+          (> (use-count-of l r) 1)
+          (if (<= r-idx c)
+            (recur (dec j) c to-sink)
+            [sunk idx false])
+
+          (and (= r-idx c)
+               (contains? tree-ok r)
+               (unique-in? ops r))
+          (recur (dec j) (dec (get starts r)) (conj to-sink r))
+
+          (and (zero? j)
+               (= r-idx c)
+               (unique-in? ops r))
+          [(into sunk to-sink) idx false]
+
+          :else
+          [sunk idx false])))))
+
+(defn- sink-set
+  "Single-pass O(N) computation of the Insts of this block to emit at their
+   use. Walks in-place Insts in block order, tracking each node's contiguous
+   event interval `[start .. idx]` and whether its entire in-place operand
+   tree was sunk (`tree-ok`). Never reorders any in-place Inst or cheap load,
+   and never sinks a later operand across an unsunk single-use operand sitting
+   on the stack."
+  [l insts term fused-tail-call emits-in-place? pinned-var]
+  (let [f       (f-of l)
+        term-op (when term (ir/op term f))]
+    (loop [i       0
+           idx     0
+           idx-of  {}
+           starts  {}
+           tree-ok #{}
+           sunk    #{}]
+      (if (< i (count insts))
+        (let [nid (nth insts i)]
+          (if-not (emits-in-place? nid)
+            (recur (inc i) idx idx-of starts tree-ok sunk)
+            (let [op  (ir/op nid f)
+                  ops (ir/refs nid f)]
+              (if (empty? ops)
+                (let [ok? (and (= 1 (use-count-of l nid))
+                               (or (contains? sinkable-ops op)
+                                   (and (ir/op-cheap-load? op)
+                                        (not (contains? pinned-var nid)))))]
+                  (recur (inc i)
+                         (inc idx)
+                         (assoc idx-of nid idx)
+                         (assoc starts nid idx)
+                         (if ok? (conj tree-ok nid) tree-ok)
+                         sunk))
+                (let [res       (sink-step l idx-of starts tree-ok sunk ops idx)
+                      sunk'     (nth res 0)
+                      start-idx (nth res 1)
+                      all-sunk? (nth res 2)
+                      ok?       (and all-sunk?
+                                     (= 1 (use-count-of l nid))
+                                     (contains? sinkable-ops op))]
+                  (recur (inc i)
+                         (inc idx)
+                         (assoc idx-of nid idx)
+                         (assoc starts nid start-idx)
+                         (if ok? (conj tree-ok nid) tree-ok)
+                         sunk'))))))
+        (if (and term
+                 (contains? #{:branch :return} term-op)
+                 (nil? fused-tail-call))
+          (let [term-ops (if (= :branch term-op)
+                           (ir/branch-target-args (ir/aux term f))
+                           (ir/refs term f))]
+            (nth (sink-step l idx-of starts tree-ok sunk term-ops idx) 0))
+          sunk)))))
+
 (defn- lower-block! [l bid]
   (swap! l assoc :current-block bid)
   (let [f (f-of l)
@@ -830,39 +1051,57 @@
                               (every? (fn [x] (= :invalid (ir/op x f)))
                                       (rest remaining)))))
               r)))]
-    ;; Block-args are pre-placed by predecessors. Entry block has none.
-    (set-stack-sp! l (count params))
-    (loop [i 0]
-      (when (< i (count params))
-        (set-value-pos! l (nth params i) i)
-        (recur (inc i))))
+    (let [[cheap-deferred pinned-var]
+          (reduce (fn [acc nid]
+                    (if-not (ir/op-cheap-load? (ir/op nid f))
+                      acc
+                      (if (or (load-var-snapshot? l nid)
+                              (load-var-crosses-effect? l nid))
+                        [(nth acc 0) (conj (nth acc 1) nid)]
+                        (if (should-body-emit-cheap? l nid)
+                          acc
+                          [(conj (nth acc 0) nid) (nth acc 1)]))))
+                  [#{} #{}] insts)
+          in-place? (fn [nid]
+                      (let [op (ir/op nid f)]
+                        (not (or (= op :invalid) (= op :block-arg) (= op :pop)
+                                 (= nid deferred-cond) (= nid fused-tail-call)
+                                 (contains? cheap-deferred nid)))))
+          sunk (sink-set l insts term fused-tail-call in-place? pinned-var)]
+      (swap! l assoc :sunk sunk)
+      ;; Block-args are pre-placed by predecessors. Entry block has none.
+      (set-stack-sp! l (count params))
+      (loop [i 0]
+        (when (< i (count params))
+          (set-value-pos! l (nth params i) i)
+          (recur (inc i))))
 
-    ;; Body Insts (skipping the deferred cond if any).
-    (doseq [nid insts]
-      (let [op (ir/op nid f)]
-        (cond
-          ;; Skip dead ops (CSE/DCE leftovers).
-          (= op :invalid) nil
-          ;; Block-args not emitted (positioned by predecessors).
-          (= op :block-arg) nil
-          ;; Pop is a virtual marker — decrement operand counts, emit nothing.
-          (= op :pop)
-          (doseq [r (ir/refs nid f)] (decrement-use! l r))
-          ;; Deferred cond (emitted after branch-target args).
-          (and deferred-cond (= nid deferred-cond)) nil
-          ;; Tail-call-fused call (emitted as part of the terminator).
-          (and fused-tail-call (= nid fused-tail-call)) nil
-          ;; Cheap-load deferral: skip body emission when not body-emit-cheap.
-          ;; Only set!-TARGET :load-vars are excluded — those must be
-          ;; materialized once so two loads can't straddle the set! and read
-          ;; different roots (P1). Ordinary var loads re-emit per use, matching
-          ;; the plain compiler, instead of costing a DUP_NTH copy each.
-          (and (ir/op-cheap-load? op)
-               (not (load-var-snapshot? l nid))
-               (not (load-var-crosses-effect? l nid))
-               (not (should-body-emit-cheap? l nid)))
-          nil
-          :else (emit-inst! l nid))))
+      ;; Body Insts (skipping the deferred cond if any).
+      (doseq [nid insts]
+        (let [op (ir/op nid f)]
+          (cond
+            ;; Skip dead ops (CSE/DCE leftovers).
+            (= op :invalid) nil
+            ;; Block-args not emitted (positioned by predecessors).
+            (= op :block-arg) nil
+            ;; Pop is a virtual marker — decrement operand counts; if the
+            ;; operand sits dead at the top of the stack, pop it in place.
+            (= op :pop)
+            (doseq [r (ir/refs nid f)]
+              (decrement-use! l r)
+              (when (and (zero? (use-count-of l r))
+                         (= (value-pos-of l r) (dec (stack-sp l))))
+                (ir/chunk-emit-pop (chunk-of l) (stack-sp l))
+                (bump-stack-sp! l -1)))
+            ;; Deferred cond (emitted after branch-target args).
+            (and deferred-cond (= nid deferred-cond)) nil
+            ;; Tail-call-fused call (emitted as part of the terminator).
+            (and fused-tail-call (= nid fused-tail-call)) nil
+            ;; Sunk: emitted at its use (see sink-set).
+            (contains? sunk nid) nil
+            ;; Cheap-load deferral: skip body emission when not body-emit-cheap.
+            (contains? cheap-deferred nid) nil
+            :else (emit-inst! l nid)))))
 
     ;; Terminator. nil is the only "no terminator": InstId 0 is a real
     ;; Inst, and an entry block that holds nothing but its Branch has it.
@@ -985,13 +1224,8 @@
 
 ;; --- entry point -----------------------------------------------------
 
-(defn lower [f]
-  "Lower IR Function f to a *vm.CodeChunk. Returns the boxed chunk on
-   success; throws on cross-block direct-Refs uses (only branch-arg
-   uses may cross blocks)."
-  (when (nil? f)
-    (throw (ex-info "ir/lower: nil function" {:fn :lower :type (type f) :value f})))
-  (let [l (new-lowerer f)]
+(defn- lower-once [f normalize]
+  (let [l (new-lowerer f normalize)]
     (check-branch-if-symmetric-args! f)
     (check-cross-block! f (:uses @l))
     (let [order   (rpo-block-order f)
@@ -1020,3 +1254,38 @@
                            (recur (inc bid) (if (> p acc) p acc)))))]
       (ir/chunk-set-max-stack! c (+ (ir/chunk-max-stack c) max-params)))
     (chunk-of l)))
+
+(defn- retry-block [e f normalize]
+  "The join to normalize when e is a junk-below mismatch in f that is not
+   normalized yet, else nil. :junk-fn tells f's own mismatch from an inner
+   fn's, which is raised while emitting that fn's template and names one of
+   ITS blocks."
+  (let [d (ex-data e)
+        b (:junk-block d)]
+    (when (and (some? b)
+               (identical? f (:junk-fn d))
+               (not (contains? normalize b)))
+      b)))
+
+(defn lower [f]
+  "Lower IR Function f to a *vm.CodeChunk. Returns the boxed chunk on
+   success; throws on cross-block direct-Refs uses (only branch-arg
+   uses may cross blocks)."
+  (when (nil? f)
+    (throw (ex-info "ir/lower: nil function" {:fn :lower :type (type f) :value f})))
+  ;; Legalize a copy of the IR, which may still go to the Go backend
+  ;; (lower-fn-all lowers one IR both ways). The copy shares the :types and
+  ;; :source-info side tables and the consts pool with the original; that is
+  ;; safe because legalizing adds only block-args, which carry no type or
+  ;; source info, and lowering always interned into the fn's consts pool.
+  (let [f (legalize-for-stack! (atom @f))]
+    ;; Whether a :branch carries its junk (JUMP) or drops it (RECUR) is decided
+    ;; in emission order, so two preds of one join can disagree. On a mismatch,
+    ;; re-lower with that join normalized: every :branch into it then uses
+    ;; RECUR. Fns that lower first time are emitted exactly as before.
+    (loop [normalize #{}]
+      (let [r (try (lower-once f normalize)
+                   (catch e (or (retry-block e f normalize) (throw e))))]
+        (if (number? r)
+          (recur (conj normalize r))
+          r)))))

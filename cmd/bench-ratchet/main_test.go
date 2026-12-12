@@ -240,6 +240,35 @@ func TestSuiteJobsPinCountToFour(t *testing.T) {
 	}
 }
 
+// The anchor normalizes every job's timing, so it only works for jobs timed in
+// the same thermal state. A fanless laptop slows down over the ~40 s of suite
+// jobs, so a job run after them reads slow against an anchor timed before
+// them: on 2026-12-07 IRCompile measured +21% that way and passed in the same
+// tree once timed cool. So the anchor runs first and the short jobs (IR
+// compile, startup) run right after it, before any suite job.
+func TestShortJobsRunNextToTheAnchor(t *testing.T) {
+	for _, full := range []bool{true, false} {
+		jobs, _, err := buildJobs("", "", full, false, nil)
+		if err != nil {
+			t.Fatalf("buildJobs(full=%v): %v", full, err)
+		}
+		if len(jobs) == 0 || jobs[0].pkg != anchorPackage {
+			t.Fatalf("full=%v: first job is not the anchor package: %+v", full, jobs)
+		}
+		sawSuite := false
+		for _, j := range jobs[1:] {
+			if j.pkg == suitePackage {
+				sawSuite = true
+			} else if sawSuite {
+				t.Errorf("full=%v: %s [%s] runs after a suite job; run it before the suite, next to the anchor", full, j.pkg, j.variant)
+			}
+		}
+		if !sawSuite {
+			t.Errorf("full=%v: no suite job", full)
+		}
+	}
+}
+
 // The pr-fast profile includes the anchor and the kept families, excludes the
 // sub-nanosecond noise families, and sets its own tuning defaults.
 func TestProfilePrFast(t *testing.T) {

@@ -23,8 +23,11 @@
 
 (defn- inst-key [nid f]
   "Hashable key identifying this Inst's value. Two Insts with the
-   same key compute the same value."
-  [(ir/op nid f) (vec (ir/refs nid f)) (ir/aux nid f)])
+   same key compute the same value. 0.0 and -0.0 are = but print and divide
+   differently, so a float zero carries its printed sign in the key."
+  (let [aux (ir/aux nid f)
+        aux (if (and (float? aux) (zero? aux)) [aux (str aux)] aux)]
+    [(ir/op nid f) (vec (ir/refs nid f)) aux]))
 
 (defn- var-root-barrier? [op nid f var-facts]
   "True for an Inst that can change a var's ROOT: a direct :set-var/:def, or a
@@ -68,7 +71,7 @@
 (defn cse [f]
   "Per-block CSE: hash eligible Insts by (op, refs, aux); subsequent
    matches in the same block redirect their uses to the first occurrence
-   via ir/replace-all-uses!."
+   via ir/replace-all-uses! and are removed."
   (let [var-facts (mut/analyze-var-stability f)]
     (doseq [bid (ir/blocks f)]
       ;; Per-block hash table. Atom is fine here — it's per-block
@@ -84,6 +87,11 @@
           (when (cse-eligible? op nid f var-facts)
             (let [k (inst-key nid f)]
               (if-let [prior (@seen k)]
-                (ir/replace-all-uses! f nid prior)
+                ;; The duplicate goes too, not just its uses: DCE keeps an
+                ;; unused op that may raise, but this one is redundant even
+                ;; then, since `prior` runs first in the block and raises
+                ;; the same way.
+                (do (ir/replace-all-uses! f nid prior)
+                    (ir/remove-inst! f bid nid))
                 (swap! seen assoc k nid))))))))
   f)

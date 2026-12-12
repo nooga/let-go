@@ -489,13 +489,20 @@ func TestLispConstFold(t *testing.T) {
 		{name: "const-bit-and-not", src: `(defn const-bit-and-not [] (bit-and-not 7 3))`,
 			mustContain:    []string{"Const ; 4"},
 			mustNotContain: []string{"Call", "LoadVar"}},
-		// Strategy 2 — algebraic identity. The dead Add/Mul stays in
-		// the inst list (DCE's job to remove it later); what matters
-		// is that uses get redirected past it. Assert via the Return.
+		// Strategy 2 — algebraic identity, only for an operand proven a
+		// number: (+ nil 0) throws, so (+ x 0) on a bare param stays. The
+		// dead Add/Mul stays in the inst list; what matters is that uses
+		// get redirected past it. Assert via the Return.
 		{name: "add-zero", src: `(defn add-zero [x] (+ x 0))`,
-			mustContain: []string{"v0 = LoadArg ; 0", "Return v0"}},
+			mustContain: []string{"Add v0 v1", "Return v2"}},
 		{name: "mul-one", src: `(defn mul-one [x] (* x 1))`,
-			mustContain: []string{"v0 = LoadArg ; 0", "Return v0"}},
+			mustContain: []string{"Mul v0 v1", "Return v2"}},
+		{name: "add-zero-of-number", src: `(defn add-zero-of-number [x] (+ (+ x 1) 0))`,
+			mustContain: []string{"v2 = Add v0 v1", "Return v2"}},
+		{name: "mul-one-of-number", src: `(defn mul-one-of-number [x] (* (* x 2) 1))`,
+			mustContain: []string{"v2 = Mul v0 v1", "Return v2"}},
+		{name: "bit-or-zero-of-float-stays", src: `(defn bit-or-zero-of-float-stays [x] (bit-or (+ x 1.5) 0))`,
+			mustContain: []string{"BitOr", "Return v4"}},
 		// mul-zero stays a Mul: a double x gives 0.0, NaN or -0.0, not
 		// Int 0 (#1071), and nothing proves x is an Int.
 		{name: "mul-zero", src: `(defn mul-zero [x] (* x 0))`,

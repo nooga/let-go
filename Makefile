@@ -478,25 +478,22 @@ lint-go:
 lint-comments: $(LG)
 	$(LG) scripts/lint.lg
 
-# Register the local git merge drivers for the generated artifacts (see
+# Register the local git merge driver for the generated bundle (see
 # .gitattributes). Merge drivers live in .git/config, which is not shared, so
-# each clone must run this once.
-#   * lgb   — regenerates pkg/rt/core_compiled.lgb from the merged .lg sources
-#             (scripts/git-merge-lgb.sh).
-#   * sums  — recomputes pkg/rt/generated.sums' digest from the merged sources
-#             (scripts/git-merge-sums.sh) so the signature is never stale.
+# each clone must run this once. The lgb driver regenerates
+# pkg/rt/core_compiled.lgb from the merged .lg sources (scripts/git-merge-lgb.sh).
 # NOTE: git merge drivers only fire on the plain-git merge path. jj does not run
-# them, so under jj both artifacts are reconciled by `make generate` post-rebase.
+# them, so under jj the bundle is reconciled by `make generate` post-rebase.
+# A clone that registered the retired `sums` driver can drop it with
+# `git config --remove-section merge.sums`.
 install-hooks:
 	git config merge.lgb.name "regenerate core_compiled.lgb from merged .lg sources"
 	git config merge.lgb.driver "scripts/git-merge-lgb.sh %O %A %B %L %P"
-	git config merge.sums.name "recompute generated.sums digest from merged sources"
-	git config merge.sums.driver "scripts/git-merge-sums.sh %O %A %B %L %P"
-	@echo "Registered the 'lgb' + 'sums' merge drivers (core_compiled.lgb / generated.sums)."
+	@echo "Registered the 'lgb' merge driver (core_compiled.lgb)."
 
 # Non-mutating front gate: fail before any target has a chance to refresh
-# pkg/rt/generated.sums. This catches the exact drift that a prior go generate
-# or lgbgen invocation would otherwise mask in CI.
+# pkg/rt/generated.manifest. This catches the exact drift that a prior go
+# generate or lgbgen invocation would otherwise mask in CI.
 # Both names collide with real filenames (`go build ./cmd/check-generated`
 # produces ./check-generated). Without .PHONY, a stray binary makes make report
 # the target up to date and exit 0 without running the gate.
@@ -553,22 +550,28 @@ ir-stress: build
 # literals, multimethods). LG_SOURCE_PATHS lists the repo's compat shim FIRST so
 # its portability.lg shadows the suite's own portability.cljc. Fixtures are the
 # macro-generated test fns (deftest bodies), enumerated by the pipeline's
-# canonical lowerable-fn-forms. Env overridable like ir-stress.
+# canonical lowerable-fn-forms. Env overridable like ir-stress. The suite's
+# own core_test/portability.cljc is not a fixture: the shim shadows it, and its
+# :default branches name JVM classes (clojure.lang.LazySeq) let-go never loads.
 JANK_SUITE_DIR := test/clojure-test-suite/test/clojure
 jank-stress: build
 	LG_SOURCE_PATHS="test/compat:test/clojure-test-suite/test" \
+	  LG_STRESS_STRICT_STRUCTURED=1 \
 	  LG_STRESS_PASSES=$${LG_STRESS_PASSES:-1} \
 	  LG_STRESS_TIMEOUT_MS=$${LG_STRESS_TIMEOUT_MS:-15000} \
 	  LG_STRESS_LOG=$${LG_STRESS_LOG:-/tmp/jank-lowering.log} \
 	  $(LG) scripts/ir-stress.lg lower-go $(JANK_SUITE_DIR) \
-	    $$(cd $(JANK_SUITE_DIR) && ls core_test/*.cljc string_test/*.cljc)
+	    $$(cd $(JANK_SUITE_DIR) && ls core_test/*.cljc string_test/*.cljc | grep -vx 'core_test/portability.cljc')
 
 # ITER-0021 lowering-coverage ratchet gate. Runs the ir-stress corpus and fails
 # (exit 1) if native-lowering failures grew vs docs/perf/ir-stress-baseline.edn —
 # a form newly failing to lower (whole-function fallback to bytecode). Reuses the
-# ir-stress fallback census; the ratchet only tightens. Automates BE-2.
+# ir-stress fallback census; the ratchet only tightens. Automates BE-2. Runs
+# with LG_STRESS_STRICT_STRUCTURED=1, so a fn that would lower only through the
+# goto+label emitter (structurize could not recover its loops) also fails.
 ir-stress-gate: build
 	LG_STRESS_PASSES=1 \
+	  LG_STRESS_STRICT_STRUCTURED=1 \
 	  LG_STRESS_TIMEOUT_MS=$${LG_STRESS_TIMEOUT_MS:-15000} \
 	  LG_STRESS_BASELINE=docs/perf/ir-stress-baseline.edn \
 	  $(LG) scripts/ir-stress.lg corpus scripts/ir-stress-corpus.edn
@@ -608,6 +611,7 @@ ir-stress-bytecode-rebaseline: build
 # review the diff, and commit it with the change that caused it.
 ir-stress-rebaseline: build
 	LG_STRESS_PASSES=1 \
+	  LG_STRESS_STRICT_STRUCTURED=1 \
 	  LG_STRESS_TIMEOUT_MS=$${LG_STRESS_TIMEOUT_MS:-15000} \
 	  LG_STRESS_BASELINE=docs/perf/ir-stress-baseline.edn \
 	  LG_STRESS_REBASELINE=1 \

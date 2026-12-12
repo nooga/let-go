@@ -191,7 +191,7 @@
   (println "generate.lg: bundle + lowered tree fresh — skipped"))
 
 ;; Refresh the dependency manifest so the recorded input hashes match the
-;; sources just consumed. generated.sums (the CI roll-up) hashes this file.
+;; sources just consumed. It is the committed record the freshness checks read.
 (run-command! go-bin "run" "./cmd/check-generated" "-go" go-bin "-write-manifest")
 
 ;; AC-1 zero-lag gate: The coherence check (assert-form-head-coherence!) is invoked
@@ -200,11 +200,6 @@
 ;; catching handler omissions immediately on the same pass they occur. A failed
 ;; check throws, so the bootstrap above stops with "ir.form-heads coherence check
 ;; FAILED"; it prints nothing when the check passes.
-
-;; Immediately after writing the manifest, refresh the canonical digest so
-;; generated.sums records the new manifest hash. This ensures
-;; TestGeneratedArtifactsAreFresh stays green after any source edit.
-(run-command! go-bin "run" "./cmd/check-generated" "-go" go-bin "-write")
 
 (spit PROVENANCE
       (pr-str {:lg-version  cur-version

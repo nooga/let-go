@@ -86,11 +86,22 @@
             (keyword "lower/not-on-stack" (second match))
             :lower/not-on-stack))
 
+        ;; lower-go under *strict-structured?*: structurize could not recover
+        ;; this fn's control flow, so only the goto+label emitter would do.
+        (re-find #"strict-structured: refusing goto-CFG" m) :lower-go/goto-cfg
+
         (re-find #"unsupported op for lowering" m)
         (let [match (re-find #"unsupported op for lowering: :([a-z-]+)" m)]
           (if match
             (keyword "lower/unsupported-op" (second match))
             :lower/unsupported-op))
+
+        ;; Also carries numbers (block id, both junk counts) that would split
+        ;; one shape into a row per block.
+        (re-find #"junk-below mismatch" m)   :lower/junk-below-mismatch
+
+        ;; ir.passes.legalize refusing a use its def does not dominate.
+        (re-find #"non-dominating" m)        :legalize/non-dominating-use
 
         ;; Build-form errors with structural cause.
         (re-find #"no :term" m)              :validate/no-term
@@ -129,6 +140,38 @@
     (= :lowered (:status result))
     :ok
     (= :fallback (:status result))
+    (classify-error (or (:reason result) "no-reason"))
+    :else
+    (classify-error (str ":census/unexpected-result-shape " (pr-str result)))))
+
+(defn classify-lower-go-result [result]
+  "Classify a `*target* :go` compile-form result into :ok or a coverage-failure
+   bucket, fail-loud like classify-bytecode-result: score :ok ONLY for shapes
+   we can name as a success. Used by scripts/ir-stress.lg's try-lower-go.
+
+   Success shapes on the Go path:
+     - a {:status :lowered} status map (single arity);
+     - a template entry carrying :fn — multi-arity entries and lambda-lifted
+       ones (via entryize) both do.
+   Failure channels:
+     - a String — compile-form's error channel;
+     - a {:status :fallback} map — classify its :reason;
+     - ANYTHING ELSE (an unknown map, nil, a non-map value) — classified LOUD.
+
+   A {:kind :multi-fn-template} is scored per entry: the result is a vector
+   with one classification per arity, so a fn with one arity falling back
+   counts its lowered arities as passes and the other under its own bucket.
+   The template branch comes first: public compile-form marks every template
+   :status :lowered, which must not read as all arities lowering."
+  (cond
+    (and (map? result) (= :multi-fn-template (:kind result)))
+    (mapv (fn [e] (if (some? (:fn e)) :ok (classify-lower-go-result e)))
+          (:fns result))
+    (string? result)
+    (classify-error result)
+    (and (map? result) (= :lowered (:status result)))
+    :ok
+    (and (map? result) (= :fallback (:status result)))
     (classify-error (or (:reason result) "no-reason"))
     :else
     (classify-error (str ":census/unexpected-result-shape " (pr-str result)))))

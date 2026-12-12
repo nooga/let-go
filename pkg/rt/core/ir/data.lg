@@ -555,6 +555,11 @@
             (filter (fn [pair] (not (contains? idxs (first pair))))
                     (map-indexed vector v)))))
 
+(defn param-idxs-where [f bid pred]
+  "Positions of block bid's params whose InstId satisfies pred."
+  (let [ps (block-params bid f)]
+    (filterv (fn [i] (pred (nth ps i))) (range (count ps)))))
+
 (defn drop-block-params! [f bid dead-idxs]
   "Remove the block params of `bid` at the positions in `dead-idxs`, AND drop the
    correspondingly-positioned edge-args on every in-edge that targets `bid`. Keeps
@@ -589,6 +594,24 @@
 
 (defn- rewrite-branch-target-args [bt old new]
   (assoc bt :args (rewrite-refs (:args bt) old new)))
+
+(defn- rewrite-inst [i old new]
+  "Inst tuple i with old replaced by new in its refs and, on a :branch or
+   :branch-if, in its branch-target args."
+  (let [aux (nth i 2)
+        i   (assoc i 1 (rewrite-refs (nth i 1) old new))]
+    (case (nth i 0)
+      :branch    (assoc i 2 (rewrite-branch-target-args aux old new))
+      :branch-if (assoc i 2 (-> aux
+                                (update :true-target rewrite-branch-target-args old new)
+                                (update :false-target rewrite-branch-target-args old new)))
+      i)))
+
+(defn rewrite-uses-in! [f nid old new]
+  "Replace old by new wherever Inst nid reads it: refs and branch-target
+   args. Invalidates the uses cache."
+  (swap! f update-in [:insts nid] rewrite-inst old new)
+  (invalidate-uses-state! f))
 
 (defn clone-inst [f nid]
   "Append a copy of nid's Inst record; return the new InstId. The
@@ -767,22 +790,7 @@
             nsis (if (nil? cur) [] cur)]
         (assoc! sis new-id (vec (distinct (concat nsis old-sis))))))
     (doseq [cid consumer-ids]
-      (swap! f update-in [:insts cid]
-             (fn [i]
-               (let [op       (nth i 0)
-                     refs     (nth i 1)
-                     aux      (nth i 2)
-                     new-refs (rewrite-refs refs old-id new-id)
-                     i        (if (= refs new-refs) i (assoc i 1 new-refs))]
-                 (case op
-                   :branch
-                   (assoc i 2 (rewrite-branch-target-args aux old-id new-id))
-                   :branch-if
-                   (assoc i 2
-                     (-> aux
-                         (assoc :true-target  (rewrite-branch-target-args (:true-target  aux) old-id new-id))
-                         (assoc :false-target (rewrite-branch-target-args (:false-target aux) old-id new-id))))
-                   i))))) ;; close: case, let, fn, swap!, doseq
+      (swap! f update-in [:insts cid] rewrite-inst old-id new-id))
     ;; Phase 1: incremental uses-cache update.
     ;; After rewrite, every consumer's old-id ref is now new-id, so
     ;; uses[new-id] gains exactly consumer-bs's bits and uses[old-id]

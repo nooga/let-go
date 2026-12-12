@@ -1,0 +1,166 @@
+;; The IR path must compute what the default compiler computes.
+;;
+;; The bytecode census counts forms that lower; it never runs them. While a
+;; form the IR path could not handle fell back to the default compiler, a
+;; wrong lowering could only hide in the forms that did lower. With every
+;; corpus form lowering, nothing falls back, so this property compiles random
+;; bodies both ways, runs them on the same arguments, and compares.
+(ns test.ir-differential-test
+  (:require
+   [check :as c]
+   [ir.passes.pipeline]
+   [test :refer [deftest is testing]]))
+
+;; Values that tell results apart: both zeros, a fraction, nil and non-numbers,
+;; so a merged constant or a wrong fold changes the printed result.
+(def ^:private consts [0 1 -1 2 0.0 -0.0 1.5 nil true false "s" :k []])
+
+;; Effects a reordering would show: a logged note, a call through a var, and
+;; a redefinition of that var. A lowering that moves an operand past one of
+;; them changes the log or which fn the call reaches.
+(def effect-log (atom []))
+(def effect-target-old (fn [a] [:old a]))
+(def effect-target (fn [a] [:old a]))
+
+(defn note! [k v] (swap! effect-log conj k) v)
+
+(defn redef-target! [v]
+  (def effect-target (fn [a] [:new a]))
+  v)
+
+;; A var read as a value, and an effect that changes it: a load of it re-run
+;; after the effect would read the new value.
+(def effect-n 1)
+
+(defn bump-n! [v]
+  (def effect-n 10)
+  v)
+
+(defn- reset-effects! []
+  (reset! effect-log [])
+  (def effect-target effect-target-old)
+  (def effect-n 1))
+
+(def ^:private gen-leaf
+  (c/gen-frequency [[2 (c/gen-elements '[x y])]
+                    [3 (c/gen-elements consts)]
+                    [1 (c/gen-elements '[test.ir-differential-test/effect-n])]]))
+
+(def ^:private comparisons '[< > <= >= = == not=])
+(def ^:private arithmetic '[+ - *])
+
+(defn- gen-call [ops lo hi sub]
+  (c/gen-let [op (c/gen-elements ops)
+              args (c/gen-vector sub lo hi)]
+    (apply list op args)))
+
+(defn- gen-expr [depth]
+  (if (<= depth 0)
+    gen-leaf
+    (let [sub (gen-expr (dec depth))]
+      (c/gen-frequency
+        [[3 gen-leaf]
+         [2 (gen-call comparisons 1 3 sub)]
+         [2 (gen-call arithmetic 1 3 sub)]
+         [1 (gen-call '[str vector] 0 3 sub)]
+         [1 (c/gen-let [t sub a sub b sub] (list 'if t a b))]
+         [1 (c/gen-let [e sub body sub] (list 'let ['v e] (list 'vector 'v body)))]
+         ;; v used after body: a load bound to v must not be re-run after
+         ;; an effect in body.
+         [1 (c/gen-let [e sub body sub] (list 'let ['v e] (list 'vector body 'v)))]
+         [1 (c/gen-let [e sub] (list 'test.ir-differential-test/bump-n! e))]
+         [1 (c/gen-let [e sub] (list 'try e '(catch e :caught)))]
+         [1 (c/gen-let [k (c/gen-elements [:a :b :c]) e sub]
+              (list 'test.ir-differential-test/note! k e))]
+         [1 (c/gen-let [e sub] (list 'test.ir-differential-test/effect-target e))]
+         [1 (c/gen-let [e sub] (list 'test.ir-differential-test/redef-target! e))]
+         ;; x and y are invariant in the loop, so LICM sees every step as a
+         ;; hoisting candidate; a zero-trip loop never runs it.
+         [1 (c/gen-let [n (c/gen-elements [0 2]) step sub]
+              (list 'loop '[i 0 acc 0]
+                    (list 'if (list '< 'i n) (list 'recur '(inc i) step) 'acc)))]]))))
+
+(defn- outcome
+  "Compile `body` as (fn [x y] body) with *ir-compile* bound to `ir?`, then
+   run it on every argument pair. A throw is an outcome; its message is not
+   compared. The effect log is part of each outcome."
+  [ir? body]
+  (let [sym (if ir? 'ir-diff-probe-ir 'ir-diff-probe-default)
+        f (binding [*ir-compile* ir?]
+            (eval (list 'defn sym '[x y] body))
+            (deref (resolve sym)))]
+    (vec (for [x [0 -0.0 1.5 nil] y [1 0.0 "s"]]
+           (do (reset-effects!)
+               [(try [:ok (pr-str (f x y))] (catch _ :threw))
+                @effect-log])))))
+
+(defn- property-seed
+  "A fixed seed, so a CI failure reproduces; LG_DIFF_SEED explores others."
+  []
+  (if-let [v (System/getenv "LG_DIFF_SEED")] (parse-long v) 1149))
+
+(deftest ir-compile-agrees-with-the-default-compiler
+  (let [seed (property-seed)
+        r (c/check (c/for-all [body (gen-expr 3)]
+                     (= (outcome false body) (outcome true body)))
+                   {:num-tests 300 :seed seed})]
+    (when (= :fail (:result r))
+      (println "  seed:" seed "shrunk body:" (pr-str (first (:counterexample (:shrunk r))))))
+    (is (= :pass (:result r)))))
+
+;; Forms the default compiler rejects must not compile on the IR path either:
+;; a lowering that accepts them runs something the source never meant.
+(def ^:private rejected-forms
+  ['(defn ir-diff-rejected [] (try (recur) (catch e :caught)))
+   '(defn ir-diff-rejected [] (try 1 (catch e (recur))))
+   '(defn ir-diff-rejected [] (try 1 (finally (recur))))
+   '(defn ir-diff-rejected [n] (loop [i n] (try (recur (dec i)) (catch e :caught))))])
+
+(defn- rejects? [ir? form]
+  (binding [*ir-compile* ir?]
+    (try (eval form) false (catch _ true))))
+
+(deftest ir-compile-rejects-what-the-default-compiler-rejects
+  (doseq [form rejected-forms]
+    (testing (pr-str form)
+      (is (rejects? false form))
+      (is (rejects? true form)))))
+
+;; LICM may hoist only what runs on every path into the loop: an invariant op
+;; that can raise, behind a guard or in a loop that runs zero times, would
+;; raise where the source does not.
+(def ^:private loop-bodies
+  '[(loop [i 0 acc 0] (if (< i 3) (recur (inc i) (if (number? x) (+ acc (+ x 1)) acc)) acc))
+    (loop [i 0 acc 0] (if (< i 0) (recur (inc i) (+ acc (* x 2))) acc))
+    (loop [i 0 acc 0] (if (< i 3) (recur (inc i) (+ acc (* x 2))) acc))])
+
+(deftest licm-keeps-a-raising-op-where-it-was
+  (doseq [body loop-bodies]
+    (testing (pr-str body)
+      (is (= (outcome false body) (outcome true body))))))
+
+;; A callee is loaded before its args run. CSE merges two loads of one var
+;; into a single value; re-emitting that load at the outer call, after the
+;; inner arg redefined the var, would call the new fn.
+(def ^:private effect-bodies
+  '[(test.ir-differential-test/effect-target
+      (test.ir-differential-test/redef-target!
+        (test.ir-differential-test/effect-target x)))
+    (test.ir-differential-test/effect-target
+      (do (test.ir-differential-test/redef-target! x) y))
+    ;; A load saved in a local is not re-run after a call or a try rebinds
+    ;; the var.
+    (let [saved test.ir-differential-test/effect-target]
+      (test.ir-differential-test/redef-target! x)
+      (saved y))
+    (let [saved test.ir-differential-test/effect-n]
+      (try (test.ir-differential-test/bump-n! x) (catch e nil))
+      (+ saved 1))
+    (let [saved test.ir-differential-test/effect-n]
+      (try (test.ir-differential-test/bump-n! x) (catch e nil))
+      (vector :a saved))])
+
+(deftest a-callee-is-loaded-before-its-args-run
+  (doseq [body effect-bodies]
+    (testing (pr-str body)
+      (is (= (outcome false body) (outcome true body))))))

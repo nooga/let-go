@@ -38,7 +38,7 @@ type Edge struct {
 	Kind   string
 }
 
-// DepManifestRelPath is the committed manifest, co-located with generated.sums.
+// DepManifestRelPath is the committed manifest every freshness check reads.
 const DepManifestRelPath = "pkg/rt/generated.manifest"
 
 type sweep struct{ dir, ext string }
@@ -755,6 +755,29 @@ func staleOutputs(repoRoot string, checkReadiness bool) ([]string, error) {
 	return out, nil
 }
 
+// missingOutputRecords returns the declared file outputs the committed
+// manifest carries no output record for. A directory output is covered by its
+// own tree manifest instead.
+func missingOutputRecords(repoRoot string) ([]string, error) {
+	recorded, err := ReadDepManifest(repoRoot)
+	if err != nil {
+		return nil, err
+	}
+	have := map[string]bool{}
+	for _, he := range recorded {
+		if he.Kind == "output" && he.Input == he.Output {
+			have[he.Output] = true
+		}
+	}
+	var missing []string
+	for _, out := range allDeclaredOutputs() {
+		if !strings.HasSuffix(out, "/") && !have[out] {
+			missing = append(missing, out)
+		}
+	}
+	return missing, nil
+}
+
 // StaleOutputs returns outputs that need regeneration because either their
 // recorded input hashes changed or their generated files are not ready.
 func StaleOutputs(repoRoot string) ([]string, error) {
@@ -768,9 +791,17 @@ func StaleInputOutputs(repoRoot string) ([]string, error) {
 	return staleOutputs(repoRoot, false)
 }
 
-// CheckDepManifest returns nil when the manifest matches the current sources,
-// else an error naming the first stale output and a changed input.
+// CheckDepManifest returns nil when the manifest matches the current sources
+// and records every declared file output, else an error naming what is stale
+// or missing. It checks an output record's presence, not its bytes, so it
+// still passes before a clean checkout has restored gitignored outputs.
 func CheckDepManifest(repoRoot string) error {
+	if missing, err := missingOutputRecords(repoRoot); err != nil {
+		return err
+	} else if len(missing) > 0 {
+		return fmt.Errorf("dependency manifest has no output record for %d output(s): %s\n%s",
+			len(missing), strings.Join(missing, ", "), Remediation)
+	}
 	stale, err := StaleInputOutputs(repoRoot)
 	if err != nil {
 		return err

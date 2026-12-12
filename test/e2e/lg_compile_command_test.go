@@ -84,6 +84,56 @@ func TestLgCompileCommand(t *testing.T) {
 		}
 	})
 
+	// A file with no ns form runs in user, although its Go package is named
+	// ys-<stem>. The binary must still leave its top-level call to the entry
+	// out of the bytecode and call the entry once natively (#1072).
+	t.Run("a file with no ns form runs its entry once", func(t *testing.T) {
+		noNS := filepath.Join(fix, "nonsapp.lg")
+		if err := os.WriteFile(noNS, []byte(`(require '[libx.core :as lib])
+(defn -main [& _] (println (lib/helper 1)))
+(-main)
+`), 0644); err != nil {
+			t.Fatal(err)
+		}
+		exe := filepath.Join(t.TempDir(), "nonsapp.native")
+		if out, err := runCmd(ctx, t, bin, fix,
+			[]string{"compile", "-o", exe, "-work", t.TempDir(), lib, noNS}, env...); err != nil {
+			t.Fatalf("lg compile: %v\n%s", err, out)
+		}
+		stdout, stderr, exit, err := runNativeEntryBinary(ctx, exe)
+		if err != nil || exit != 0 {
+			t.Fatalf("run: err=%v exit=%d stdout=%q stderr=%q", err, exit, stdout, stderr)
+		}
+		want := []byte("libx: runtime init ran\n42\n")
+		if !bytes.Equal(stdout, want) {
+			t.Fatalf("stdout %q, want %q; stderr=%q", stdout, want, stderr)
+		}
+	})
+
+	// A file with no ns form that switches namespace with in-ns runs in that
+	// namespace, so its entry call is matched there.
+	t.Run("an in-ns entry file runs its entry once", func(t *testing.T) {
+		inNS := filepath.Join(fix, "innsapp.lg")
+		if err := os.WriteFile(inNS, []byte(`(in-ns 'innsapp)
+(defn -main [& _] (println "ran"))
+(-main)
+`), 0644); err != nil {
+			t.Fatal(err)
+		}
+		exe := filepath.Join(t.TempDir(), "innsapp.native")
+		if out, err := runCmd(ctx, t, bin, fix,
+			[]string{"compile", "-o", exe, "-work", t.TempDir(), inNS}, env...); err != nil {
+			t.Fatalf("lg compile: %v\n%s", err, out)
+		}
+		stdout, stderr, exit, err := runNativeEntryBinary(ctx, exe)
+		if err != nil || exit != 0 {
+			t.Fatalf("run: err=%v exit=%d stdout=%q stderr=%q", err, exit, stdout, stderr)
+		}
+		if want := []byte("ran\n"); !bytes.Equal(stdout, want) {
+			t.Fatalf("stdout %q, want %q; stderr=%q", stdout, want, stderr)
+		}
+	})
+
 	// -lowered-core lowers let-go's own core into the generated module and
 	// links it. The program reports how a core function prints: a lowered one
 	// is a native fn, and it has to give the VM's answers.
@@ -432,6 +482,36 @@ func TestLgCompileCommand(t *testing.T) {
 			t.Fatalf("run: err=%v exit=%d stdout=%q stderr=%q", err, exit, stdout, stderr)
 		}
 		if want := ":started :dash [:made 1] [:made 2] [:step 1] [1 2] 2 vm2 +Inf\n7 3 [:local :started]\n[2 [:made 1] [:made 2]] 1 2 e1 s2 1 2\n[2 [:step 1]] [11 11 11]\n"; string(stdout) != want {
+			t.Fatalf("stdout %q, want %q; stderr=%q", stdout, want, stderr)
+		}
+	})
+
+	// An unhinted shift count reads as int64 once a bit op types it, and Go
+	// panics on a negative signed shift count and rejects a negative constant
+	// one. The VM shifts by uint(count): a negative count shifts everything
+	// out, to 0, or -1 for a negative value shifted right.
+	t.Run("a negative shift count shifts everything out", func(t *testing.T) {
+		prog := filepath.Join(fix, "shifts.lg")
+		if err := os.WriteFile(prog, []byte(`(ns shifts)
+(defn shl [n] (bit-shift-left 1 n))
+(defn shr [n] (bit-shift-right -8 n))
+(defn shl-const [x] (bit-shift-left x -1))
+(defn shr-const [x] (bit-shift-right x -1))
+(defn -main []
+  (prn (shl -1) (shr -1) (shl 3) (shr 1) (shl-const 5) (shr-const -5) (shr-const 5)))
+(when-not *compiling-aot* (-main))
+`), 0644); err != nil {
+			t.Fatal(err)
+		}
+		exe := filepath.Join(t.TempDir(), "shifts.native")
+		if out, err := runCmd(ctx, t, bin, fix, []string{"compile", "-o", exe, prog}, env...); err != nil {
+			t.Fatalf("lg compile: %v\n%s", err, out)
+		}
+		stdout, stderr, exit, err := runNativeEntryBinary(ctx, exe)
+		if err != nil || exit != 0 {
+			t.Fatalf("run: err=%v exit=%d stdout=%q stderr=%q", err, exit, stdout, stderr)
+		}
+		if want := "0 -1 8 -4 0 -1 0\n"; string(stdout) != want {
 			t.Fatalf("stdout %q, want %q; stderr=%q", stdout, want, stderr)
 		}
 	})
