@@ -48,7 +48,7 @@ func TestAffectedDecisions(t *testing.T) {
 		{"pkg/rt/core/core.lg", true, "embedded by pkg/rt"},
 		{"pkg/rt/core_compiled.lgb", true, "embedded by pkg/rt"},
 		{"pkg/rt/core_go_lowered/core.go", true, "compiled under -tags gogen_ir"},
-		{"pkg/rt/generated.sums", true, "generated-artifact manifest"},
+		{"pkg/rt/generated.manifest", true, "generated-artifact manifest"},
 		// Build inputs that change generated code beneath every package.
 		{"go.mod", true, "module graph"},
 		{"mise.toml", true, "Go toolchain version"},

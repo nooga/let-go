@@ -18,27 +18,20 @@ edits silently have no effect:
 ## Do this
 
 ```sh
-make generate        # regenerates BOTH artifacts + refreshes manifest/digest
+make generate        # regenerates BOTH artifacts + refreshes the manifest
 make check-generated # verify they are in sync with sources (content-based)
 ```
 
-`make generate` also refreshes the two bookkeeping files that record what went
-into those artifacts:
+`make generate` also refreshes `pkg/rt/generated.manifest`, the bookkeeping
+file that records what went into those artifacts: one sorted
+`<output> <input> <kind> <sha256>` record per dependency edge. It is written
+after the artifacts, so it hashes what they were built from, and it is the
+committed record every freshness check reads.
 
-| File | Contents |
-|---|---|
-| `pkg/rt/generated.manifest` | one sorted `<output> <input> <kind> <sha256>` record per dependency edge |
-| `pkg/rt/generated.sums` | a single digest **of `generated.manifest`** |
-
-The chain is ordered, each step hashing the previous one's output:
-
-```
-.lg sources -> core_compiled.lgb -> generated.manifest -> generated.sums
-```
-
-so they can only be refreshed together, in that order. `make generate`
-(`scripts/generate.lg`) does exactly that; `generated.sums` is the roll-up CI
-gates on.
+There used to be a second file, `pkg/rt/generated.sums`, holding a one-line
+digest of the manifest. It added nothing the manifest's own records don't
+carry, and because every regeneration rewrote its single line, any two PRs that
+regenerated conflicted on it. It is gone.
 
 ## Why not `make build` / `make test`?
 
@@ -48,8 +41,9 @@ targets — gate on file **modification times**. mtimes are unreliable after a
 look *newer* than the sources that should have rebuilt it. This is the
 long-standing "`make build` didn't actually regenerate" footgun.
 
-`make check-generated` compares a sha256 of the sources against the digest in
-`pkg/rt/generated.sums` instead, which is checkout-independent.
+`make check-generated` compares a sha256 of each source against the hash
+recorded for it in `pkg/rt/generated.manifest` instead, which is
+checkout-independent.
 
 ## Where staleness is caught
 
@@ -63,25 +57,21 @@ long-standing "`make build` didn't actually regenerate" footgun.
 
 ## Git merge drivers for the generated artifacts
 
-`core_compiled.lgb` is a binary bundle and `generated.sums` is a one-line
-digest: neither has a meaningful 3-way merge, and keeping either side verbatim
-leaves a *stale* artifact. `.gitattributes` points both at custom drivers that
-recompute them from the merged `.lg` sources instead:
-
-| Path | Driver | Action |
-|---|---|---|
-| `pkg/rt/core_compiled.lgb` | `merge=lgb` (`scripts/git-merge-lgb.sh`) | regenerates the bundle |
-| `pkg/rt/generated.sums` | `merge=sums` (`scripts/git-merge-sums.sh`) | recomputes the digest |
+`core_compiled.lgb` is a binary bundle: it has no meaningful 3-way merge, and
+keeping either side verbatim leaves a *stale* artifact. `.gitattributes` points
+it at a custom driver, `merge=lgb` (`scripts/git-merge-lgb.sh`), that
+regenerates it from the merged `.lg` sources instead.
 
 ```sh
 make install-hooks
 ```
 
-registers both (`git config merge.lgb.*` and `merge.sums.*`). That config lives
-in `.git/config`, which is not shared, so **each clone needs the registration
-once**. After it, rebases and merges that touch an embedded `.lg` source
-regenerate these two automatically — no binary merge conflicts when stacking PRs
-that edit `core.lg` and friends.
+registers it (`git config merge.lgb.*`). That config lives in `.git/config`,
+which is not shared, so **each clone needs the registration once**. After it,
+rebases and merges that touch an embedded `.lg` source regenerate the bundle
+automatically — no binary merge conflicts when stacking PRs that edit `core.lg`
+and friends. A clone that registered the retired `sums` driver can drop it with
+`git config --remove-section merge.sums`.
 
 `pkg/rt/generated.manifest` deliberately has no driver: it is one sorted record
 per line and normally merges as text.
@@ -91,25 +81,24 @@ jj, reconcile all of these with `make generate` after the rebase.
 
 ### Recovering from a conflict
 
-Without the drivers registered — or under jj — a merge touching the `.lg`
-sources leaves all three files conflicted:
+Without the driver registered — or under jj — a merge touching the `.lg`
+sources can leave both files conflicted:
 
 ```
 UU pkg/rt/core_compiled.lgb
 UU pkg/rt/generated.manifest
-UU pkg/rt/generated.sums
 ```
 
 Resolve the `.lg` source conflicts first, then regenerate. Strip the conflict
-markers from the two text files *before* running `make generate`: its first step
+markers from the manifest *before* running `make generate`: its first step
 queries the manifest, and the parser rejects a marker as a bad record
 (`malformed manifest line: "<<<<<<< HEAD"`). Which side you keep does not
-matter — both are rewritten wholesale:
+matter — it is rewritten wholesale:
 
 ```sh
-git checkout --ours pkg/rt/generated.manifest pkg/rt/generated.sums
+git checkout --ours pkg/rt/generated.manifest
 make generate
-git add pkg/rt/core_compiled.lgb pkg/rt/generated.manifest pkg/rt/generated.sums
+git add pkg/rt/core_compiled.lgb pkg/rt/generated.manifest
 ```
 
 `core_compiled.lgb` needs no pre-step: it is marked `binary` in
@@ -126,11 +115,8 @@ live in `cmd/lgbgen/generate.go`.
 
 - `pkg/genmanifest` — source-hashing + staleness comparison (the single source
   of truth, shared by the test and the CLI).
-- `cmd/lgbgen` — writes `pkg/rt/generated.sums` on every regen (both the bundle
-  and `--target=go` paths).
 - `cmd/check-generated` — the CLI used by the Makefile target and the hook;
-  `-write-manifest` rewrites `generated.manifest`, `-write` the `generated.sums`
-  digest, and `-o PATH` is the entry point the `sums` merge driver calls.
+  `-write-manifest` rewrites `generated.manifest`.
 
 ## Bundle-only regen
 

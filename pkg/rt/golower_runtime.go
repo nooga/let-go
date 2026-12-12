@@ -229,7 +229,18 @@ func InvokeValueEC(ec *vm.ExecContext, target vm.Value, args []vm.Value) (vm.Val
 // through ec.InvokeN, so the bytecode VM's rule that a callee borrows its
 // arguments and never retains them holds here too, with no slice built at
 // the site. A value that is not a vm.Fn still takes the slice path.
+//
+// Each matches the usual callees by concrete type before asserting vm.Fn: an
+// interface assertion is a method-set search under TinyGo, paid per call.
 func InvokeValueEC1(ec *vm.ExecContext, target vm.Value, a vm.Value) (vm.Value, error) {
+	switch fn := target.(type) {
+	case *vm.Func:
+		return ec.Invoke1(fn, a)
+	case *vm.Closure:
+		return ec.Invoke1(fn, a)
+	case *vm.NativeFn:
+		return ec.Invoke1(fn, a)
+	}
 	if fn, ok := target.(vm.Fn); ok {
 		return ec.Invoke1(fn, a)
 	}
@@ -237,6 +248,14 @@ func InvokeValueEC1(ec *vm.ExecContext, target vm.Value, a vm.Value) (vm.Value, 
 }
 
 func InvokeValueEC2(ec *vm.ExecContext, target vm.Value, a, b vm.Value) (vm.Value, error) {
+	switch fn := target.(type) {
+	case *vm.Func:
+		return ec.Invoke2(fn, a, b)
+	case *vm.Closure:
+		return ec.Invoke2(fn, a, b)
+	case *vm.NativeFn:
+		return ec.Invoke2(fn, a, b)
+	}
 	if fn, ok := target.(vm.Fn); ok {
 		return ec.Invoke2(fn, a, b)
 	}
@@ -244,6 +263,14 @@ func InvokeValueEC2(ec *vm.ExecContext, target vm.Value, a, b vm.Value) (vm.Valu
 }
 
 func InvokeValueEC3(ec *vm.ExecContext, target vm.Value, a, b, c vm.Value) (vm.Value, error) {
+	switch fn := target.(type) {
+	case *vm.Func:
+		return ec.Invoke3(fn, a, b, c)
+	case *vm.Closure:
+		return ec.Invoke3(fn, a, b, c)
+	case *vm.NativeFn:
+		return ec.Invoke3(fn, a, b, c)
+	}
 	if fn, ok := target.(vm.Fn); ok {
 		return ec.Invoke3(fn, a, b, c)
 	}
@@ -251,6 +278,14 @@ func InvokeValueEC3(ec *vm.ExecContext, target vm.Value, a, b, c vm.Value) (vm.V
 }
 
 func InvokeValueEC4(ec *vm.ExecContext, target vm.Value, a, b, c, d vm.Value) (vm.Value, error) {
+	switch fn := target.(type) {
+	case *vm.Func:
+		return ec.Invoke4(fn, a, b, c, d)
+	case *vm.Closure:
+		return ec.Invoke4(fn, a, b, c, d)
+	case *vm.NativeFn:
+		return ec.Invoke4(fn, a, b, c, d)
+	}
 	if fn, ok := target.(vm.Fn); ok {
 		return ec.Invoke4(fn, a, b, c, d)
 	}
