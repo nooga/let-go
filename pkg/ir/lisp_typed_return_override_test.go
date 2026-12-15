@@ -54,29 +54,54 @@ func TestTypedReturnRegistersBoxedOverride(t *testing.T) {
 	}
 }
 
-// The return side is lifted; the PARAM side deliberately is not. Unboxing an
-// arg needs a proof that the runtime value really is that primitive — the
-// direct-call path gets that at the call site (coerce-arg-to-type), a dynamic
-// override boundary does not. A typed PARAM must therefore still stay off the
-// override path rather than registering a wrapper that would mis-assert.
-func TestTypedParamStillSkipsOverride(t *testing.T) {
+// #1183: a typed PARAM registers too, behind a runtime guard. Unboxing an arg
+// needs a proof that the runtime value really is that primitive; the direct-call
+// path gets it at the call site (coerce-arg-to-type), and the override wrapper
+// gets it from a comma-ok assert on each typed arg. When an assert fails, the
+// wrapper calls the bytecode fn the override replaced, so no argument is
+// mis-asserted and every argument behaves as it does on the VM.
+func TestTypedParamRegistersGuardedOverride(t *testing.T) {
 	ensureLoader()
 
 	v := runLispExpr(t, `(do (create-ns (quote tparam))
       (ir.passes.pipeline/lower-ns-to-go "tparam" (quote tparam)
-        [(quote (defn twice [^long n] (* 2 n)))]))`)
+        [(quote (defn twice [^long n] (* 2 n)))
+         (quote (defn sumd [^doubles a]
+                  (loop [i 0 acc 0.0]
+                    (if (< i (alength a)) (recur (inc i) (+ acc (aget a i))) acc))))]))`)
 	s, ok := v.(vm.String)
 	if !ok {
 		t.Fatalf("expected rendered Go source string, got %T", v)
 	}
 	src := string(s)
 
-	// Precondition: a typed PARAM really was emitted.
+	// Precondition: typed PARAMs really were emitted.
 	if !regexp.MustCompile(`func Twice\(ec \*vm\.ExecContext, arg0 int64\)`).MatchString(src) {
 		t.Fatalf("expected a typed param `func Twice(ec *vm.ExecContext, arg0 int64)`:\n%s", src)
 	}
-	if regexp.MustCompile(`"twice":\s*__gogen_wrap`).MatchString(src) {
-		t.Fatalf("typed-PARAM fn registered an override; the wrapper cannot soundly unbox args[i]:\n%s", src)
+	if !regexp.MustCompile(`func Sumd\(ec \*vm\.ExecContext, arg0 \*vm\.TypedArray\)`).MatchString(src) {
+		t.Fatalf("expected a typed-array param `func Sumd(ec *vm.ExecContext, arg0 *vm.TypedArray)`:\n%s", src)
+	}
+
+	for _, name := range []string{"twice", "sumd"} {
+		if !regexp.MustCompile(`"` + name + `":\s*__gogen_wrap`).MatchString(src) {
+			t.Fatalf("typed-PARAM fn %s is NOT in the override map (#1183):\n%s", name, src)
+		}
+	}
+	for _, want := range []string{
+		// The scalar guard asserts the boxed arg and converts it.
+		"t0, k0 := a0.(vm.Int)",
+		"Twice(ec, int64(t0))",
+		// The array guard also checks the element kind.
+		"t0, k0 := a0.(*vm.TypedArray)",
+		"k0 && t0.Kind() == vm.ArrayFloat",
+		// A rejected argument goes to the bytecode fn.
+		`rt.CallGoOverrideFallback(ec, "tparam", "twice", []vm.Value{a0})`,
+		`rt.CallGoOverrideFallback(ec, "tparam", "sumd", []vm.Value{a0})`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Fatalf("guarded override is missing %q:\n%s", want, src)
+		}
 	}
 }
 

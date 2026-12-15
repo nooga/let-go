@@ -6,6 +6,8 @@
 package rt
 
 import (
+	"fmt"
+
 	"github.com/nooga/let-go/pkg/vm"
 )
 
@@ -95,7 +97,39 @@ func installGoOverride(ns *vm.Namespace, name string, fn vm.Value) {
 	if nf, ok := fn.(*vm.NativeFn); ok {
 		nf.SetName(name)
 	}
+	if prev, ok := v.Deref().(vm.Fn); ok && prev != fn {
+		fallbacks := goOverrideFallbacks[ns.Name()]
+		if fallbacks == nil {
+			fallbacks = map[string]vm.Fn{}
+			goOverrideFallbacks[ns.Name()] = fallbacks
+		}
+		fallbacks[name] = prev
+	}
 	v.SetRoot(fn)
+}
+
+// goOverrideFallbacks holds, by namespace and name, the fn each override
+// replaced: the bytecode fn the namespace's own def produced. A lowered fn
+// with typed params is registered behind a guard that checks each argument's
+// runtime type; when one doesn't match, the guard calls this fn instead, so
+// the override behaves as the bytecode does for every argument.
+var goOverrideFallbacks = map[string]map[string]vm.Fn{}
+
+// CallGoOverrideFallback calls the fn the override of nsName/name replaced
+// with args, for a guarded override whose arguments didn't match its typed
+// signature.
+func CallGoOverrideFallback(ec *vm.ExecContext, nsName, name string, args []vm.Value) (vm.Value, error) {
+	fb := GoOverrideFallback(nsName, name)
+	if fb == nil {
+		return vm.NIL, fmt.Errorf("%s/%s: arguments don't match its lowered signature, and there is no bytecode fn to call instead", nsName, name)
+	}
+	return ec.Invoke(fb, args)
+}
+
+// GoOverrideFallback returns the fn the override of nsName/name replaced, or
+// nil when there was none (the override defined the var itself).
+func GoOverrideFallback(nsName, name string) vm.Fn {
+	return goOverrideFallbacks[nsName][name]
 }
 
 // ApplyGoOverrides installs any pending overrides for ns, then puts back every

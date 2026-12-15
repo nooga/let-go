@@ -254,10 +254,20 @@ func TestLowerNsInlinesSameNsCall(t *testing.T) {
 		t.Fatalf("Use1 did not lower — inline registry not seeded by lower-ns-to-go:\n%s", rendered)
 	}
 	// Add1 should appear only as its own definition, not as a call inside Use1.
-	if strings.Count(rendered, "Add1(") != 1 {
+	if got := strings.Count(loweredFuncs(rendered), "Add1("); got != 1 {
 		t.Errorf("expected Add1 to appear once (definition only), got %d — call not inlined:\n%s",
-			strings.Count(rendered, "Add1("), rendered)
+			got, rendered)
 	}
+}
+
+// loweredFuncs is rendered up to the override registration that follows the
+// lowered fns. The override wrappers call each registered fn (#1183 registers
+// typed-param fns too), so a count of call sites belongs to the fns above them.
+func loweredFuncs(rendered string) string {
+	if at := strings.Index(rendered, "\nfunc __gogen_wrap"); at >= 0 {
+		return rendered[:at]
+	}
+	return rendered
 }
 
 // TestDevirtualizesLocalClosureCall proves the higher-order devirt: a call whose
@@ -327,7 +337,7 @@ func TestInlineRejectsFunctionLevelRecurCallee(t *testing.T) {
 		t.Fatalf("expected rendered Go string, got %T", v.Unbox())
 	}
 	// Definition plus a surviving call site.
-	if got := strings.Count(rendered, "Cnt("); got != 2 {
+	if got := strings.Count(loweredFuncs(rendered), "Cnt("); got != 2 {
 		t.Errorf("expected Cnt to appear twice (definition + un-inlined call), got %d:\n%s",
 			got, rendered)
 	}

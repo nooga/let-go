@@ -4351,8 +4351,9 @@
   ;;
   ;; Params are NOT coerced here on purpose. Unboxing an arg requires knowing the
   ;; runtime value really is that primitive, which the direct-call path proves at
-  ;; the call site (coerce-arg-to-type) but a dynamic override boundary cannot.
-  ;; Typed params therefore remain ineligible; only the return side is lifted.
+  ;; the call site (coerce-arg-to-type). A fn with typed params registers through
+  ;; pipeline.lg's override-guarded? instead (#1183), whose wrapper checks each
+  ;; arg's type at runtime and falls back to bytecode when one doesn't match.
   (and (not (ir/fn-variadic? f))
        (contains? boxable-return-specs (function-return-spec f))
        (every? (fn [s] (= "vm.Value" s)) (function-param-specs f))))
