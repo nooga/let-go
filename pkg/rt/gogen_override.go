@@ -7,6 +7,7 @@ package rt
 
 import (
 	"fmt"
+	"sync"
 
 	"github.com/nooga/let-go/pkg/vm"
 )
@@ -97,14 +98,7 @@ func installGoOverride(ns *vm.Namespace, name string, fn vm.Value) {
 	if nf, ok := fn.(*vm.NativeFn); ok {
 		nf.SetName(name)
 	}
-	if prev, ok := v.Deref().(vm.Fn); ok && prev != fn {
-		fallbacks := goOverrideFallbacks[ns.Name()]
-		if fallbacks == nil {
-			fallbacks = map[string]vm.Fn{}
-			goOverrideFallbacks[ns.Name()] = fallbacks
-		}
-		fallbacks[name] = prev
-	}
+	recordGoOverrideFallback(ns.Name(), name, v.Deref())
 	v.SetRoot(fn)
 }
 
@@ -113,7 +107,37 @@ func installGoOverride(ns *vm.Namespace, name string, fn vm.Value) {
 // with typed params is registered behind a guard that checks each argument's
 // runtime type; when one doesn't match, the guard calls this fn instead, so
 // the override behaves as the bytecode does for every argument.
-var goOverrideFallbacks = map[string]map[string]vm.Fn{}
+//
+// Rejected calls read it from any goroutine while a namespace loading on
+// another goroutine may write it, hence the lock.
+var (
+	goOverrideFallbacksMu sync.RWMutex
+	goOverrideFallbacks   = map[string]map[string]vm.Fn{}
+)
+
+// recordGoOverrideFallback keeps prev as the fallback for nsName/name when it
+// is a compiled let-go fn. Anything else the var may hold is not the bytecode:
+// another override's NativeFn (registered twice, or by a second package),
+// whose guard would call back here and loop, or a native fn bound by hand.
+func recordGoOverrideFallback(nsName, name string, prev vm.Value) {
+	var fn vm.Fn
+	switch f := prev.(type) {
+	case *vm.Func:
+		fn = f
+	case *vm.Closure:
+		fn = f
+	default:
+		return
+	}
+	goOverrideFallbacksMu.Lock()
+	defer goOverrideFallbacksMu.Unlock()
+	fallbacks := goOverrideFallbacks[nsName]
+	if fallbacks == nil {
+		fallbacks = map[string]vm.Fn{}
+		goOverrideFallbacks[nsName] = fallbacks
+	}
+	fallbacks[name] = fn
+}
 
 // CallGoOverrideFallback calls the fn the override of nsName/name replaced
 // with args, for a guarded override whose arguments didn't match its typed
@@ -129,6 +153,8 @@ func CallGoOverrideFallback(ec *vm.ExecContext, nsName, name string, args []vm.V
 // GoOverrideFallback returns the fn the override of nsName/name replaced, or
 // nil when there was none (the override defined the var itself).
 func GoOverrideFallback(nsName, name string) vm.Fn {
+	goOverrideFallbacksMu.RLock()
+	defer goOverrideFallbacksMu.RUnlock()
 	return goOverrideFallbacks[nsName][name]
 }
 

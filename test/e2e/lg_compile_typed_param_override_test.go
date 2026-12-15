@@ -18,6 +18,8 @@ import (
 // through a map) runs its Go code, not its bytecode, and an argument its typed
 // signature rejects still gets the bytecode's result. Before the fix a typed
 // fn registered no override at all, so the values below were bytecode fns.
+// twice, with an integer param, stays on bytecode on purpose, and its overflow
+// still throws as on the VM.
 func TestLgCompileCommandTypedParamOverride(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds lg and a native Go binary")
@@ -52,7 +54,8 @@ func TestLgCompileCommandTypedParamOverride(t *testing.T) {
                       (catch Exception e (str "ERR " (ex-message e))))))
 (defn -main [& _]
   (let [fs {:sumd k/sumd :half k/half :twice k/twice :greet k/greet :pick k/pick}]
-    (println "native" (every? (fn [f] (clojure.string/includes? (str f) "native-fn")) (vals fs)))
+    (println "native" (every? (fn [f] (clojure.string/includes? (str f) "native-fn"))
+                              (vals (dissoc fs :twice))))
     (show "sumd" (:sumd fs) (double-array [1.5 2.5]))
     (show "sumd" (:sumd fs) (long-array [1 2 3]))
     (show "sumd" (:sumd fs) [1.0 2.0])
@@ -60,6 +63,7 @@ func TestLgCompileCommandTypedParamOverride(t *testing.T) {
     (show "half" (:half fs) 3)
     (show "twice" (:twice fs) 4)
     (show "twice" (:twice fs) 2.5)
+    (show "twice" (:twice fs) 4611686018427387904)
     (show "greet" (:greet fs) "x")
     (show "greet" (:greet fs) 7)
     (show "pick" (:pick fs) (double-array [1.0 2.0]) 1)
@@ -92,6 +96,7 @@ func TestLgCompileCommandTypedParamOverride(t *testing.T) {
 		"half 1.5\n" +
 		"twice 8\n" +
 		"twice 5.0\n" +
+		"twice ERR ExecutionError: integer overflow\n" +
 		"greet \"hi x\"\n" +
 		"greet \"hi 7\"\n" +
 		"pick 2.0\n" +

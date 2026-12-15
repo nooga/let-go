@@ -60,12 +60,17 @@ func TestTypedReturnRegistersBoxedOverride(t *testing.T) {
 // gets it from a comma-ok assert on each typed arg. When an assert fails, the
 // wrapper calls the bytecode fn the override replaced, so no argument is
 // mis-asserted and every argument behaves as it does on the VM.
+//
+// Integer params are the exception and stay off the override path: lowered
+// int64 arithmetic wraps on overflow where the bytecode throws, and a guarded
+// override would carry that to every call through the var.
 func TestTypedParamRegistersGuardedOverride(t *testing.T) {
 	ensureLoader()
 
 	v := runLispExpr(t, `(do (create-ns (quote tparam))
       (ir.passes.pipeline/lower-ns-to-go "tparam" (quote tparam)
         [(quote (defn twice [^long n] (* 2 n)))
+         (quote (defn half [^double x] (* x 0.5)))
          (quote (defn sumd [^doubles a]
                   (loop [i 0 acc 0.0]
                     (if (< i (alength a)) (recur (inc i) (+ acc (aget a i))) acc))))]))`)
@@ -83,20 +88,23 @@ func TestTypedParamRegistersGuardedOverride(t *testing.T) {
 		t.Fatalf("expected a typed-array param `func Sumd(ec *vm.ExecContext, arg0 *vm.TypedArray)`:\n%s", src)
 	}
 
-	for _, name := range []string{"twice", "sumd"} {
+	if regexp.MustCompile(`"twice":\s*__gogen_wrap`).MatchString(src) {
+		t.Fatalf("integer-param fn twice registered an override; its int64 arithmetic wraps where the bytecode throws:\n%s", src)
+	}
+	for _, name := range []string{"half", "sumd"} {
 		if !regexp.MustCompile(`"` + name + `":\s*__gogen_wrap`).MatchString(src) {
 			t.Fatalf("typed-PARAM fn %s is NOT in the override map (#1183):\n%s", name, src)
 		}
 	}
 	for _, want := range []string{
 		// The scalar guard asserts the boxed arg and converts it.
-		"t0, k0 := a0.(vm.Int)",
-		"Twice(ec, int64(t0))",
+		"t0, k0 := a0.(vm.Float)",
+		"Half(ec, float64(t0))",
 		// The array guard also checks the element kind.
 		"t0, k0 := a0.(*vm.TypedArray)",
 		"k0 && t0.Kind() == vm.ArrayFloat",
 		// A rejected argument goes to the bytecode fn.
-		`rt.CallGoOverrideFallback(ec, "tparam", "twice", []vm.Value{a0})`,
+		`rt.CallGoOverrideFallback(ec, "tparam", "half", []vm.Value{a0})`,
 		`rt.CallGoOverrideFallback(ec, "tparam", "sumd", []vm.Value{a0})`,
 	} {
 		if !strings.Contains(src, want) {

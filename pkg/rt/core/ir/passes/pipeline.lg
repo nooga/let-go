@@ -1331,11 +1331,12 @@
 ;; fallback keeps the bytecode's behavior for every argument it rejects. The
 ;; asserts mirror lower_go.lg's guarded static calls (coerce-arg-to-type).
 (def ^:private override-scalar-guards
-  ;; param spec -> [assert type, conversion]; the same set as lower_go.lg's
-  ;; scalar-guard-specs.
-  {"int"     ["vm.Int"     "int"]
-   "int64"   ["vm.Int"     "int64"]
-   "float64" ["vm.Float"   "float64"]
+  ;; param spec -> [assert type, conversion]: lower_go.lg's scalar-guard-specs
+  ;; less the integers. Lowered int64 arithmetic wraps on overflow where the
+  ;; bytecode throws, so an integer param stays on bytecode when its fn is
+  ;; called through the var; a guarded override would carry the wrap to every
+  ;; map, apply and higher-order call of the fn.
+  {"float64" ["vm.Float"   "float64"]
    "string"  ["vm.String"  "string"]
    "bool"    ["vm.Boolean" "bool"]})
 
