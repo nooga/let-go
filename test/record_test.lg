@@ -104,3 +104,12 @@
   (testing "seq over record fields"
     (let [entries (seq (->Point 3 4))]
       (is (= 2 (count entries))))))
+
+(deftest record-conj-merges-entries
+  (testing "merge, into and conj keep the values they add"
+    (is (= (->Point 1 0) (merge (->Point 0 0) {:x 1})))
+    (is (= 9 (:z (merge (->Point 0 0) {:x 1 :z 9}))))
+    (is (= (->Point 1 2) (into (->Point 0 0) {:x 1 :y 2})))
+    (is (= (->Point 3 4) (conj (->Point 0 0) (->Point 3 4))))
+    (is (= (->Point 1 0) (conj (->Point 0 0) (first {:x 1}))))
+    (is (= (->Point 0 5) (conj (->Point 0 0) [:y 5])))))
