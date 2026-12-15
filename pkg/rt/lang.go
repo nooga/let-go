@@ -6865,6 +6865,7 @@ func CorePeek(vs ...vm.Value) (vm.Value, error) {
 	if vs[0] == vm.NIL {
 		return vm.NIL, nil
 	}
+	vs = mapEntryAsVector(vs)
 	switch v := vs[0].(type) {
 	case vm.ArrayVector:
 		if len(v) == 0 {
@@ -6897,6 +6898,7 @@ func CorePop(vs ...vm.Value) (vm.Value, error) {
 	if vs[0] == vm.NIL {
 		return vm.NIL, nil
 	}
+	vs = mapEntryAsVector(vs)
 	switch vs[0].(type) {
 	case vm.PersistentVector:
 		v := vs[0].(vm.PersistentVector)
@@ -7186,6 +7188,7 @@ func CoreTransientf(vs ...vm.Value) (vm.Value, error) {
 	if len(vs) != 1 {
 		return vm.NIL, fmt.Errorf("wrong number of arguments %d", len(vs))
 	}
+	vs = mapEntryAsVector(vs)
 	switch v := vs[0].(type) {
 	case *vm.PersistentMap:
 		return vm.NewTransientMap(v), nil
@@ -8609,6 +8612,7 @@ func CoreSubvecf(vs ...vm.Value) (vm.Value, error) {
 		return vm.NIL, fmt.Errorf("subvec expected Int start")
 	}
 
+	vs = mapEntryAsVector(vs)
 	switch v := vs[0].(type) {
 	case vm.ArrayVector:
 		end := len(v)
@@ -8879,6 +8883,7 @@ func CoreRseqf(vs ...vm.Value) (vm.Value, error) {
 	if len(vs) != 1 {
 		return vm.NIL, fmt.Errorf("wrong number of arguments")
 	}
+	vs = mapEntryAsVector(vs)
 	switch v := vs[0].(type) {
 	case *vm.SortedMap:
 		s := v.RSeq()
@@ -9579,4 +9584,20 @@ func CoreNumericEq(vs ...vm.Value) (vm.Value, error) {
 		}
 	}
 	return vm.TRUE, nil
+}
+
+// mapEntryAsVector replaces a map entry in vs[0] with the [k v] vector it
+// stands for, so the vector natives treat both alike, as Clojure does. vs
+// is copied first: it can be the caller's argument slice.
+func mapEntryAsVector(vs []vm.Value) []vm.Value {
+	if len(vs) == 0 {
+		return vs
+	}
+	e, ok := vs[0].(vm.MapEntry)
+	if !ok {
+		return vs
+	}
+	out := append([]vm.Value(nil), vs...)
+	out[0] = vm.ArrayVector{e.Key, e.Value}
+	return out
 }
