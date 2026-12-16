@@ -418,6 +418,11 @@ func installIOBuiltins(ns *vm.Namespace) {
 	// audio/ calls are harmless and (audio/enabled?) is false until a backend
 	// binds the root (SetAudioRoot) or a Run binds one (api.WithAudio).
 	ns.Def("*audio*", vm.NewBoxed(nopAudio{}))
+
+	// *audio-in* — host capture for audio/listen and audio/read!. Defaults to
+	// a no-op that reads nothing, which is also what a deterministic guest
+	// wants: input is a source, outside #255's quarantine. See audio_in.go.
+	ns.Def("*audio-in*", vm.NewBoxed(nopAudioInput{}))
 }
 
 // registeredHostStdout is the host's stdout handle after

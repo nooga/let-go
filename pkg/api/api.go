@@ -24,6 +24,7 @@ type config struct {
 	store   rt.Storage
 	surface rt.Surface
 	audio   rt.Audio
+	audioIn rt.AudioInput
 }
 
 // WithStdout configures the runtime to route output written via *out*
@@ -120,6 +121,16 @@ func WithAudio(a rt.Audio) Option {
 	return func(c *config) { c.audio = a }
 }
 
+// WithAudioInput routes audio/listen and audio/read! through in for this
+// instance: a recorded or synthesized source makes a guest that reads audio
+// replay deterministically. Implementation: each Run pushes in as a dynamic
+// binding on *audio-in*, popped on return, like WithAudio.
+//
+// Default: the *audio-in* root, a no-op unless a backend binds one.
+func WithAudioInput(in rt.AudioInput) Option {
+	return func(c *config) { c.audioIn = in }
+}
+
 // WithStorage routes the storage namespace through store for this instance.
 // The store receives app-local logical keys; callers should not encode host
 // filesystem or browser-origin details into those keys.
@@ -159,6 +170,7 @@ type LetGo struct {
 	storeHandle   vm.Value
 	surfaceHandle vm.Value
 	audioHandle   vm.Value
+	audioInHandle vm.Value
 }
 
 // NewLetGo constructs a runtime. With no options, behavior is exactly
@@ -204,6 +216,9 @@ func NewLetGo(ns string, opts ...Option) (*LetGo, error) {
 	}
 	if cfg.audio != nil {
 		ret.audioHandle = vm.NewBoxed(cfg.audio)
+	}
+	if cfg.audioIn != nil {
+		ret.audioInHandle = vm.NewBoxed(cfg.audioIn)
 	}
 
 	return ret, nil
@@ -281,6 +296,12 @@ func (l *LetGo) Run(expr string) (vm.Value, error) {
 	if l.audioHandle != nil {
 		if v := rt.LookupCoreVar("*audio*"); v != nil {
 			v.PushBinding(l.audioHandle)
+			defer v.PopBinding()
+		}
+	}
+	if l.audioInHandle != nil {
+		if v := rt.LookupCoreVar("*audio-in*"); v != nil {
+			v.PushBinding(l.audioInHandle)
 			defer v.PopBinding()
 		}
 	}
