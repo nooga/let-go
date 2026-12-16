@@ -93,8 +93,10 @@ func (in *webIn) Rate() int {
 	return int(in.load(inRate))
 }
 
+// Listening needs frames, not only a running context: a microphone's context
+// runs seconds before its stream delivers (measured in Chromium, 2026-12-16).
 func (in *webIn) Listening() bool {
-	return in.ready() && in.load(inState) == pageRunning
+	return in.ready() && in.load(inState) == pageRunning && in.load(inWritten) != 0
 }
 
 func (in *webIn) ready() bool {
