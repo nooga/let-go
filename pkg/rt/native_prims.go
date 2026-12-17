@@ -390,7 +390,7 @@ func Conj(args ...vm.Value) (vm.Value, error) {
 		}
 	}
 	for i := 1; i < len(args); i++ {
-		if isMapType(seq) && !canConjMapEntry(args[i]) {
+		if conjTakesEntries(seq) && !canConjMapEntry(args[i]) {
 			return vm.NIL, fmt.Errorf("conj expected map entry")
 		}
 		seq = seq.Conj(args[i])

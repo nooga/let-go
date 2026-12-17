@@ -848,16 +848,45 @@ func (m *PersistentMap) Conj(value Value) Collection {
 		}
 		return result
 	}
-	if av, ok := value.(ArrayVector); ok && len(av) == 2 {
-		return m.Assoc(av[0], av[1]).(*PersistentMap)
+	if k, v, ok := conjPair(value); ok {
+		return m.Assoc(k, v).(*PersistentMap)
 	}
-	// Handle PersistentVector or any 2-element collection with Lookup
-	if l, ok := value.(Lookup); ok {
-		if c, ok := value.(Counted); ok && c.RawCount() == 2 {
-			return m.Assoc(l.ValueAt(Int(0)), l.ValueAt(Int(1))).(*PersistentMap)
+	if isMapValue(value) {
+		var result Collection = m
+		for s := value.(Sequable).Seq(); s != nil && s != EmptyList; s = s.Next() {
+			result = result.Conj(s.First())
 		}
+		return result
 	}
 	return m
+}
+
+// conjPair is the key and value conj takes from a map entry or a
+// two-element vector. Clojure takes a pair only from those; a two-element
+// set, string or list is not one.
+func conjPair(value Value) (Value, Value, bool) {
+	switch v := value.(type) {
+	case MapEntry:
+		return v.Key, v.Value, true
+	case ArrayVector:
+		if len(v) == 2 {
+			return v[0], v[1], true
+		}
+	case PersistentVector:
+		if v.RawCount() == 2 {
+			return v.ValueAt(Int(0)), v.ValueAt(Int(1)), true
+		}
+	}
+	return nil, nil, false
+}
+
+// isMapValue reports whether conj of value adds each of its entries.
+func isMapValue(value Value) bool {
+	switch value.(type) {
+	case *PersistentMap, *SortedMap, *Record, Map:
+		return true
+	}
+	return false
 }
 
 // --- Associative interface ---
