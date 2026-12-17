@@ -113,6 +113,33 @@ func TestTypedParamRegistersGuardedOverride(t *testing.T) {
 	}
 }
 
+// Past four params the guarded wrapper takes the slice form: it checks the
+// arity itself, then guards each arg as the typed forms do.
+func TestTypedParamGuardedOverrideSliceForm(t *testing.T) {
+	ensureLoader()
+
+	v := runLispExpr(t, `(do (create-ns (quote tparam5))
+      (ir.passes.pipeline/lower-ns-to-go "tparam5" (quote tparam5)
+        [(quote (defn mix5 [^double a ^double b ^double c ^double d ^double e] (+ a b c d e)))]))`)
+	s, ok := v.(vm.String)
+	if !ok {
+		t.Fatalf("expected rendered Go source string, got %T", v)
+	}
+	src := string(s)
+	for _, want := range []string{
+		`"mix5": __gogen_wrap(func(ec *vm.ExecContext, args []vm.Value)`,
+		"if len(args) != 5 {",
+		"t4, k4 := args[4].(vm.Float)",
+		"if k0 && k1 && k2 && k3 && k4 {",
+		"Mix5(ec, float64(t0), float64(t1), float64(t2), float64(t3), float64(t4))",
+		`rt.CallGoOverrideFallback(ec, "tparam5", "mix5", []vm.Value{args[0], args[1], args[2], args[3], args[4]})`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Fatalf("slice-form guarded override is missing %q:\n%s", want, src)
+		}
+	}
+}
+
 // Multi-arity sibling of TestTypedReturnRegistersBoxedOverride. Both arities of
 // `choose` return bool, so before #554's multi-arity arm the whole fn was
 // disqualified from override registration (multi-arity-override-groups required

@@ -129,7 +129,7 @@
 (def ^:private typed-array-spec "*vm.TypedArray")
 
 ;; element kind -> the vm.ArrayKind constant a runtime kind check compares to
-(def ^:private array-kind-consts
+(def array-kind-consts
   {:float "ArrayFloat" :int "ArrayInt" :byte "ArrayByte" :object "ArrayObject"})
 
 (defn- array-elem-kind [t]
@@ -4333,7 +4333,7 @@
        (= "vm.Value" (function-return-spec f))
        (every? (fn [s] (= "vm.Value" s)) (function-param-specs f))))
 
-(def ^:private boxable-return-specs
+(def boxable-return-specs
   ;; Return specs the override wrapper can lift back to vm.Value with a single
   ;; constructor. Deliberately mirrors box-as-value's type set — anything it
   ;; can't box must stay off the override path.

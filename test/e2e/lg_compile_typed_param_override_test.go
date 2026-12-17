@@ -44,6 +44,7 @@ func TestLgCompileCommandTypedParamOverride(t *testing.T) {
 (defn twice [^long n] (* 2 n))
 (defn greet [^String s] (str "hi " s))
 (defn pick [^doubles a i] (aget a i))
+(defn mix5 [^double a ^double b ^double c ^double d ^double e] (+ a b c d e))
 `), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +54,8 @@ func TestLgCompileCommandTypedParamOverride(t *testing.T) {
   (println label (try (pr-str (apply f args))
                       (catch Exception e (str "ERR " (ex-message e))))))
 (defn -main [& _]
-  (let [fs {:sumd k/sumd :half k/half :twice k/twice :greet k/greet :pick k/pick}]
+  (let [fs {:sumd k/sumd :half k/half :twice k/twice :greet k/greet :pick k/pick
+            :mix5 k/mix5}]
     (println "native" (every? (fn [f] (clojure.string/includes? (str f) "native-fn"))
                               (vals (dissoc fs :twice))))
     (show "sumd" (:sumd fs) (double-array [1.5 2.5]))
@@ -67,7 +69,9 @@ func TestLgCompileCommandTypedParamOverride(t *testing.T) {
     (show "greet" (:greet fs) "x")
     (show "greet" (:greet fs) 7)
     (show "pick" (:pick fs) (double-array [1.0 2.0]) 1)
-    (show "pick" (:pick fs) (double-array [1.0 2.0]) 5)))
+    (show "pick" (:pick fs) (double-array [1.0 2.0]) 5)
+    (show "mix5" (:mix5 fs) 1.0 2.0 3.0 4.0 5.0)
+    (show "mix5" (:mix5 fs) 1 2.0 3.0 4.0 5.0)))
 `), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +104,9 @@ func TestLgCompileCommandTypedParamOverride(t *testing.T) {
 		"greet \"hi x\"\n" +
 		"greet \"hi 7\"\n" +
 		"pick 2.0\n" +
-		"pick ERR array index 5 out of bounds for length 2\n"
+		"pick ERR array index 5 out of bounds for length 2\n" +
+		"mix5 15.0\n" +
+		"mix5 15.0\n"
 	if string(stdout) != want {
 		t.Fatalf("stdout:\n%s\nwant:\n%s\nstderr=%q", stdout, want, stderr)
 	}

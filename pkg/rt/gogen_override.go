@@ -144,6 +144,10 @@ func recordGoOverrideFallback(nsName, name string, prev vm.Value) {
 // signature.
 func CallGoOverrideFallback(ec *vm.ExecContext, nsName, name string, args []vm.Value) (vm.Value, error) {
 	fb := GoOverrideFallback(nsName, name)
+	// Not reached by a lowered defn: an override installs only after its
+	// namespace's chunk has run, so the var already holds the bytecode fn,
+	// which installGoOverride records. The error covers an override
+	// registered for a var nothing defined.
 	if fb == nil {
 		return vm.NIL, fmt.Errorf("%s/%s: arguments don't match its lowered signature, and there is no bytecode fn to call instead", nsName, name)
 	}

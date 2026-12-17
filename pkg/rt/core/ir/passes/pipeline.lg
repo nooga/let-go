@@ -1340,13 +1340,6 @@
    "string"  ["vm.String"  "string"]
    "bool"    ["vm.Boolean" "bool"]})
 
-(def ^:private override-array-kinds
-  {:float "ArrayFloat" :int "ArrayInt" :byte "ArrayByte" :object "ArrayObject"})
-
-(def ^:private override-boxed-return-specs
-  ;; The specs box-return-expr lifts back to vm.Value.
-  #{"bool" "int64" "float64" "string" "vm.Char"})
-
 (defn- override-param-guard [spec lat]
   "How the guarded wrapper takes one param: :pass for vm.Value (the arg flows
    straight in), {:assert T :conv c :kind k} for a guarded param, nil when the
@@ -1360,7 +1353,7 @@
     (= spec "*vm.TypedArray")
     {:assert spec
      :kind (when (and (vector? lat) (= :array (first lat)) (= 2 (count lat)))
-             (get override-array-kinds (nth lat 1)))}
+             (get lower-go/array-kind-consts (nth lat 1)))}
     ;; A deftype pointer: the assert alone, as for a guarded static call.
     (and (string? spec) (pos? (count spec)) (= \* (nth spec 0))) {:assert spec}
     :else nil))
@@ -1380,7 +1373,7 @@
            (every? some? gs)
            (some map? gs)
            (let [ret (:result-spec entry)]
-             (or (= "vm.Value" ret) (contains? override-boxed-return-specs ret)))))))
+             (or (= "vm.Value" ret) (contains? lower-go/boxable-return-specs ret)))))))
 
 (defn- guarded-override-stmts [ns-name entry arg-exprs]
   "The guarded wrapper's body over the boxed arg expressions: asserts, the typed
