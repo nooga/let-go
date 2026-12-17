@@ -31,19 +31,28 @@ import (
 // mono float32 frames; ctrl is an Int32Array of [written, rate, state,
 // overruns]. written counts every frame the worklet has written, wrapping at
 // 2^31, so the reader can tell how far behind it is; rate is the capture
-// context's sample rate, 0 until it runs; state follows web.go's page states.
+// context's sample rate, 0 until it runs; state follows web.go's page states;
+// overruns counts frames the reader lost.
 const (
 	inCap      = 1 << 17 // frames: about 2.7 s at 48 kHz
 	inWritten  = 0
 	inRate     = 1
 	inState    = 2
 	inOverruns = 3
+
+	// The reader keeps this many frames clear of the writer: frames the
+	// worklet may be writing but hasn't published (a 128-frame render
+	// quantum) must never be in what Read copies. See Read.
+	inSlack = 4096
+	inKeep  = inCap - inSlack // the most frames Read can be behind
 )
+
+var errPageFailed = errors.New("audio: the page could not start capture (microphone refused, no device, or a host error in the console); audio/listen tries again")
 
 type webIn struct {
 	mu      sync.Mutex
 	started bool
-	err     error
+	err     error // why Listen could not start at all
 
 	ctrl    js.Value // Int32Array over the control block
 	data    js.Value // Uint8Array over the sample ring
@@ -54,12 +63,20 @@ type webIn struct {
 
 func init() { rt.SetAudioInputRoot(&webIn{}) }
 
+// afterCopy, when set, runs between Read's copy and its overwrite check: the
+// tests stand in for the worklet writing while Read copies.
+var afterCopy func()
+
+// Listen starts capture, or does nothing if it is starting or running. After
+// a failure, a synchronous one or the page's, it tries again from scratch:
+// the user may since have granted the microphone.
 func (in *webIn) Listen() error {
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	if in.started {
-		return in.err
+	if in.started && in.err == nil && in.load(inState) != pageFailed {
+		return nil
 	}
+	in.closeLocked()
 	in.started = true
 	g := js.Global()
 	open := g.Get("_lgAudioInOpen")
@@ -76,37 +93,72 @@ func (in *webIn) Listen() error {
 	in.ctrl = g.Get("Int32Array").New(ctrl)
 	in.data = g.Get("Uint8Array").New(samples)
 	in.atomics = g.Get("Atomics")
+	in.read = 0
 	// The page opens asynchronously (permission prompt, worklet load) and
-	// reports failure through the state cell, as output does.
+	// reports failure through the state cell, as output does; Err reads it.
 	open.Invoke(map[string]any{"cap": inCap, "data": samples, "ctrl": ctrl})
 	return nil
 }
 
+// Close releases the microphone: the page stops its tracks and closes the
+// capture context. Listen starts again afresh.
+func (in *webIn) Close() error {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	in.closeLocked()
+	return nil
+}
+
+func (in *webIn) closeLocked() {
+	if in.started && in.err == nil {
+		if c := js.Global().Get("_lgAudioInClose"); c.Type() == js.TypeFunction {
+			c.Invoke()
+		}
+	}
+	in.started, in.err = false, nil
+	in.ctrl, in.data = js.Undefined(), js.Undefined()
+}
+
+// Err reports why capture isn't running: Listen's own failure, or the page's
+// (a refused permission, no device). Nil while starting or running.
+func (in *webIn) Err() error {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if in.err != nil {
+		return in.err
+	}
+	if in.started && in.load(inState) == pageFailed {
+		return errPageFailed
+	}
+	return nil
+}
+
+// load reads a control cell; callers hold mu and have started without error.
 func (in *webIn) load(i int) int32 {
+	if in.ctrl.IsUndefined() {
+		return 0
+	}
 	return int32(in.atomics.Call("load", in.ctrl, i).Int())
 }
 
 func (in *webIn) Rate() int {
-	if !in.ready() {
-		return 0
-	}
+	in.mu.Lock()
+	defer in.mu.Unlock()
 	return int(in.load(inRate))
 }
 
 // Listening needs frames, not only a running context: a microphone's context
 // runs seconds before its stream delivers (measured in Chromium, 2026-12-16).
 func (in *webIn) Listening() bool {
-	return in.ready() && in.load(inState) == pageRunning && in.load(inWritten) != 0
-}
-
-func (in *webIn) ready() bool {
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	return in.started && in.err == nil
+	return in.load(inState) == pageRunning && in.load(inWritten) != 0
 }
 
 func (in *webIn) Read(dst []float64) int {
-	if !in.ready() || len(dst) == 0 {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if in.ctrl.IsUndefined() || len(dst) == 0 {
 		return 0
 	}
 	w := in.load(inWritten)
@@ -114,13 +166,13 @@ func (in *webIn) Read(dst []float64) int {
 	if behind <= 0 {
 		return 0
 	}
-	if behind > inCap {
-		// Lapped: the oldest frames are gone. Keep the newest the ring holds.
-		in.read = w - inCap
-		behind = inCap
-		in.atomics.Call("add", in.ctrl, inOverruns, 1)
+	if behind > inKeep {
+		// Lapped, or about to be: keep the newest frames that are still
+		// clear of the writer.
+		in.lose(behind - inKeep)
+		behind = inKeep
 	}
-	n := min(int(behind), len(dst))
+	n := int(min(behind, int32(len(dst))))
 	start := int(uint32(in.read) % inCap)
 	if cap(in.raw) < n*4 {
 		in.raw = make([]byte, n*4)
@@ -132,9 +184,27 @@ func (in *webIn) Read(dst []float64) int {
 	if first < n {
 		js.CopyBytesToGo(raw[first*4:], in.data.Call("subarray", 0, (n-first)*4))
 	}
+	if afterCopy != nil {
+		afterCopy()
+	}
+	// The worklet kept writing during the copy. A frame came out intact only
+	// if it was still inSlack frames clear of the writer when the copy ended;
+	// drop any older ones rather than return a newer frame in their place.
+	skip := 0
+	if over := (in.load(inWritten) - inKeep) - in.read; over > 0 {
+		skip = int(min(over, int32(n)))
+		in.lose(int32(skip))
+	}
+	n -= skip
 	for i := range n {
-		dst[i] = float64(math.Float32frombits(binary.LittleEndian.Uint32(raw[i*4:])))
+		dst[i] = float64(math.Float32frombits(binary.LittleEndian.Uint32(raw[(skip+i)*4:])))
 	}
 	in.read += int32(n)
 	return n
+}
+
+// lose skips frames the reader can no longer trust, and counts them.
+func (in *webIn) lose(frames int32) {
+	in.read += frames
+	in.atomics.Call("add", in.ctrl, inOverruns, int(frames))
 }

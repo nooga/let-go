@@ -28,13 +28,17 @@ type micIn struct {
 
 func init() { rt.SetAudioInputRoot(&micIn{}) }
 
+// Listen opens the default input device, or does nothing if it is open; after
+// a failed Open it tries again.
 func (in *micIn) Listen() error {
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	if !in.started {
-		in.started = true
-		in.s, in.err = mic.Open(mic.Config{})
+	if in.started && in.err == nil {
+		return nil
 	}
+	// First call, or a retry after Open failed.
+	in.started = true
+	in.s, in.err = mic.Open(mic.Config{})
 	return in.err
 }
 
@@ -67,6 +71,32 @@ func (in *micIn) Rate() int {
 		return s.Rate()
 	}
 	return 0
+}
+
+// Err reports why capture isn't running: Open's failure, or go-mic's report
+// of one after it opened.
+func (in *micIn) Err() error {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if in.err != nil {
+		return in.err
+	}
+	if in.s != nil {
+		return in.s.Err()
+	}
+	return nil
+}
+
+// Close releases the device; Listen opens it again.
+func (in *micIn) Close() error {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	var err error
+	if in.s != nil {
+		err = in.s.Close()
+	}
+	in.s, in.err, in.started = nil, nil, false
+	return err
 }
 
 // Listening, as in the browser, waits for frames, not only an open stream.

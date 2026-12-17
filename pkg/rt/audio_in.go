@@ -31,10 +31,11 @@ import (
 
 // AudioInput is the host seam for audio/listen and audio/read!.
 type AudioInput interface {
-	// Listen starts capture if it hasn't started. It returns an error when
-	// this host can't capture at all; a source that opens later (a
-	// permission prompt, a user gesture) is not an error, and Listening
-	// turns true once frames flow.
+	// Listen starts capture if it isn't starting or running; after a
+	// failure it tries again. It returns an error when this host can't
+	// capture at all. A source that opens later (a permission prompt, a user
+	// gesture) is not an error here: Listening turns true once frames flow,
+	// or Err reports why they never will.
 	Listen() error
 	// Read copies up to len(dst) mono frames, oldest first, that arrived
 	// since the last Read, and returns how many. It never blocks.
@@ -43,6 +44,11 @@ type AudioInput interface {
 	Rate() int
 	// Listening reports that capture runs and frames are arriving.
 	Listening() bool
+	// Err reports why capture isn't running, such as a refused microphone;
+	// nil while it starts or runs, and after Close.
+	Err() error
+	// Close stops capture and releases the device. Listen starts again.
+	Close() error
 }
 
 type nopAudioInput struct{}
@@ -51,6 +57,8 @@ func (nopAudioInput) Listen() error      { return nil }
 func (nopAudioInput) Read([]float64) int { return 0 }
 func (nopAudioInput) Rate() int          { return 0 }
 func (nopAudioInput) Listening() bool    { return false }
+func (nopAudioInput) Err() error         { return nil }
+func (nopAudioInput) Close() error       { return nil }
 
 // SetAudioInputRoot binds in as the process-wide capture backend: the root of
 // *audio-in*, which api.WithAudioInput and (binding [*audio-in* ...]) still
@@ -103,6 +111,21 @@ func installAudioInputFns(ns *vm.Namespace) {
 	// (audio/input-rate) -> frames per second of what read! returns, 0 until known.
 	def("input-rate", func(in AudioInput, vs []vm.Value) (vm.Value, error) {
 		return vm.Int(in.Rate()), nil
+	})
+
+	// (audio/unlisten) -> nil. Stops capture and releases the microphone.
+	def("unlisten", func(in AudioInput, vs []vm.Value) (vm.Value, error) {
+		return vm.NIL, in.Close()
+	})
+
+	// (audio/input-error) -> why capture isn't running, as a string, or nil.
+	// A program waiting for its first frames tells a refused microphone from
+	// a pending prompt with this.
+	def("input-error", func(in AudioInput, vs []vm.Value) (vm.Value, error) {
+		if err := in.Err(); err != nil {
+			return vm.String(err.Error()), nil
+		}
+		return vm.NIL, nil
 	})
 
 	// (audio/listening?) -> whether frames are arriving.
