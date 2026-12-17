@@ -7,6 +7,7 @@
 package builtins
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/nooga/let-go/pkg/vm"
@@ -48,4 +49,43 @@ func TestNthMatchesCanonical(t *testing.T) {
 	if v, err := Nth3(emptyLazy(), vm.Int(0), vm.Keyword("missing")); err != nil || v != vm.Keyword("missing") {
 		t.Errorf("Nth3(empty-lazy, 0, :missing) = %v, %v; want :missing", v, err)
 	}
+}
+
+// TestNthRejectsMapsAndSets pins #742 on the AOT direct-call targets: maps and
+// sets, sorted or not, are not positional, so nth throws on them even with a
+// not-found value or a negative index, like clojure.core/nth. A map entry is
+// Indexed and still works.
+func TestNthRejectsMapsAndSets(t *testing.T) {
+	colls := map[string]vm.Value{
+		"set":        vm.NewPersistentSet([]vm.Value{vm.Int(1), vm.Int(2), vm.Int(3)}),
+		"sorted-set": vm.NewSortedSet(vm.DefaultCompare, []vm.Value{vm.Int(3), vm.Int(1), vm.Int(2)}),
+		"map":        vm.NewPersistentMap([]vm.Value{vm.Keyword("a"), vm.Int(1), vm.Keyword("b"), vm.Int(2)}),
+		"sorted-map": vm.NewSortedMap(vm.DefaultCompare, []vm.Value{vm.Keyword("b"), vm.Int(1), vm.Keyword("a"), vm.Int(2)}),
+	}
+	for name, coll := range colls {
+		calls := map[string]func() (vm.Value, error){
+			"Nth(%s, 0)":             func() (vm.Value, error) { return Nth(coll, vm.Int(0)) },
+			"Nth(%s, -1)":            func() (vm.Value, error) { return Nth(coll, vm.Int(-1)) },
+			"Nth3(%s, 0, :missing)":  func() (vm.Value, error) { return Nth3(coll, vm.Int(0), vm.Keyword("missing")) },
+			"Nth3(%s, -1, :missing)": func() (vm.Value, error) { return Nth3(coll, vm.Int(-1), vm.Keyword("missing")) },
+		}
+		for format, call := range calls {
+			v, err := call()
+			if !isUnsupportedOperation(err) {
+				t.Errorf(format+" = %v, %v; want an UnsupportedOperationException", name, v, err)
+			}
+		}
+	}
+
+	entry := vm.NewPersistentMap([]vm.Value{vm.Keyword("a"), vm.Int(1)}).Seq().First()
+	if v, err := Nth(entry, vm.Int(0)); err != nil || v != vm.Keyword("a") {
+		t.Errorf("Nth(first {:a 1}, 0) = %v, %v; want :a", v, err)
+	}
+}
+
+// isUnsupportedOperation reports whether err is a thrown
+// UnsupportedOperationException, the class rt.Nth and the native prim throw.
+func isUnsupportedOperation(err error) bool {
+	var thrown *vm.ThrownError
+	return errors.As(err, &thrown) && thrown.Value.Type() == vm.ValueType(vm.ClassUnsupportedOperation)
 }
