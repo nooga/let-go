@@ -57,6 +57,45 @@ func TestReaderBasic(t *testing.T) {
 	}
 }
 
+func TestReaderOctalLiterals(t *testing.T) {
+	cases := map[string]vm.Value{
+		"0":      vm.Int(0),
+		"-0":     vm.Int(0),
+		"+0":     vm.Int(0),
+		"010":    vm.Int(8),
+		"017":    vm.Int(15),
+		"-010":   vm.Int(-8),
+		"-017":   vm.Int(-15),
+		"+010":   vm.Int(8),
+		"0x10":   vm.Int(16),
+		"2r1010": vm.Int(10),
+		"16rFF":  vm.Int(255),
+		"0.5":    vm.Float(0.5),
+		"0e3":    vm.Float(0),
+	}
+	for p, e := range cases {
+		r := NewLispReader(strings.NewReader(p), "<reader>")
+		o, err := r.Read()
+		assert.NoError(t, err, p)
+		assert.Equal(t, e, o, p)
+	}
+
+	for _, p := range []string{"1/2", "0N", "0M", "010.5"} {
+		r := NewLispReader(strings.NewReader(p), "<reader>")
+		o, err := r.Read()
+		assert.NoError(t, err, p)
+		assert.NotNil(t, o, p)
+	}
+
+	for _, p := range []string{"08", "018", "-08", "-018", "+08", "019"} {
+		r := NewLispReader(strings.NewReader(p), "<reader>")
+		_, err := r.Read()
+		if assert.Error(t, err, p) {
+			assert.Contains(t, err.Error(), "invalid number: "+p, p)
+		}
+	}
+}
+
 func TestReadStringAttachesMetadataToMap(t *testing.T) {
 	got, err := ReadString(`^{:doc "mapping"} {"a" "b"}`)
 	assert.NoError(t, err)
