@@ -2238,7 +2238,7 @@ func installLangNS() {
 			}
 		}
 		for i := 1; i < len(vs); i++ {
-			if conjTakesEntries(seq) && !canConjMapEntry(vs[i]) {
+			if conjTakesEntries(seq) && vs[i] != vm.NIL && !canConjMapEntry(vs[i]) {
 				return vm.NIL, fmt.Errorf("conj expected map entry")
 			}
 			seq = seq.Conj(vs[i])
