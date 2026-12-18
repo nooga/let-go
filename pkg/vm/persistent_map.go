@@ -108,6 +108,33 @@ func (e MapEntry) Hash() uint32 {
 	return ArrayVector{e.Key, e.Value}.Hash()
 }
 
+// Nth makes a map entry vm.Indexed, so nth and [k v] destructuring index it
+// directly instead of walking a seq built for each access. Callers
+// bounds-check first, as Indexed requires; past the end it returns nil, as
+// ArrayVector.Nth does, rather than the value.
+func (e MapEntry) Nth(i int) Value {
+	switch i {
+	case 0:
+		return e.Key
+	case 1:
+		return e.Value
+	}
+	return NIL
+}
+
+// A map entry is a two-element vector, as in Clojure. The operations below
+// are rarer than nth and answer through that vector, so each returns what
+// the same operation on [k v] returns.
+func (e MapEntry) SeqFrom(i int) Seq            { return ArrayVector{e.Key, e.Value}.SeqFrom(i) }
+func (e MapEntry) Assoc(k, v Value) Associative { return ArrayVector{e.Key, e.Value}.Assoc(k, v) }
+func (e MapEntry) Dissoc(k Value) Associative   { return ArrayVector{e.Key, e.Value}.Dissoc(k) }
+func (e MapEntry) Arity() int                   { return 1 }
+func (e MapEntry) Invoke(args []Value) (Value, error) {
+	return ArrayVector{e.Key, e.Value}.Invoke(args)
+}
+func (e MapEntry) Meta() Value            { return NIL }
+func (e MapEntry) WithMeta(m Value) Value { return ArrayVector{e.Key, e.Value}.WithMeta(m) }
+
 func MapEntryKV(entry Value) (Value, Value, bool) {
 	switch e := entry.(type) {
 	case MapEntry:

@@ -328,7 +328,7 @@ func (r *Record) Seq() Seq {
 	var entries []Value
 	for i, kw := range r.rtype.fields {
 		if r.fields[i] != nil {
-			entries = append(entries, ArrayVector{kw, r.fields[i]})
+			entries = append(entries, MapEntry{Key: kw, Value: r.fields[i]})
 		}
 	}
 	// Append extra entries
