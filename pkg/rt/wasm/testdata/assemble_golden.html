@@ -128,6 +128,16 @@ window.LetGoHost = (function() {
     onSurface(cb) { surfaceSink = cb; if (globalThis._lgSurfaceNotify) globalThis._lgSurfaceNotify(!!cb); },
     sendInput(s) { return window._lgKey ? window._lgKey(s) : false; },
     setSize(c, r) { return window._lgSetSize ? window._lgSetSize(c, r) : undefined; },
+    // Audio input source (DRAFT, -w-audio): fn(ctx) returns an AudioNode, or a
+    // Promise of one, built in the capture context ctx; audio/listen then
+    // hears that node instead of the microphone. A page playing a file uses
+    // it: ctx.createMediaElementSource(el), connected to ctx.destination too
+    // so the file is heard. Call it before the program's audio/listen. fn
+    // runs once, at the first listen (again only if it failed); ctx lives
+    // for the page, and unlisten leaves the page's own connections playing.
+    // Calling it again with a new fn keeps ctx: reuse a node made earlier
+    // for an element, since an element takes only one MediaElementSource.
+    setAudioInput(fn) { lgAudioIn.setSource(fn); },
     // Internal — invoked by the runtime/relay code below.
     _output(s) { if (outputSink) outputSink(s); else outputBuffer.push(s); },
     _emit(name, data) { emitSink(name, data); },
@@ -252,6 +262,137 @@ const lgAudio = (() => {
       return handle;
     },
   };
+})();
+
+// --- Audio input (DRAFT; the page side of pkg/audio/web_in.go, -w-audio) ---
+// The Go side allocates a shared ring and calls _lgAudioInOpen(spec), and
+// _lgAudioInClose() to release the microphone. open opens a capture context, connects a source to a worklet that writes the
+// ring, and reports through ctrl. spec is {cap, data, ctrl}: data holds cap
+// mono float32 frames; ctrl is an Int32Array buffer of [written, rate, state,
+// overruns]. Layout MUST stay in sync with pkg/audio/web_in.go.
+const LG_AUDIO_IN_WORKLET = `
+class LgAudioIn extends AudioWorkletProcessor {
+  constructor(o) { super(); this.cap = o.processorOptions.cap; this.buf = new Float32Array(o.processorOptions.data);
+    this.c = new Int32Array(o.processorOptions.ctrl);
+    // A page source's context outlives the session, so release says stop:
+    // returning false lets the processor, and the ring it holds, be freed.
+    this.port.onmessage = () => { this.done = true; }; }
+  process(ins) { if (this.done) return false;
+    const chs = ins[0]; if (!chs || chs.length === 0) return true;
+    const n = chs[0].length, k = chs.length, cap = this.cap; let w = Atomics.load(this.c, 0);
+    for (let i = 0; i < n; i++) { let v = 0; for (let j = 0; j < k; j++) v += chs[j][i];
+      this.buf[(w >>> 0) % cap] = v / k; w = (w + 1) | 0; }
+    Atomics.store(this.c, 0, w);
+    return true; } }
+registerProcessor('lg-audio-in', LgAudioIn);
+`;
+const lgAudioIn = (() => {
+  let factory = null;
+  // A page source lives as long as the page, not a session: the node fn
+  // builds belongs to the context fn was given, and a media element takes
+  // createMediaElementSource only once. So fn runs once, in a context that
+  // outlives every session, and later listens reuse its node.
+  // {ctx, mod, src} once a listen has used fn.
+  let page = null;
+  let moduleURL = null;
+  let session = null; // the one capture running or starting
+  const UNLOCK_EVENTS = ['touchend', 'mouseup', 'keyup', 'click'];
+  // Releases what a session acquired, whichever step it reached. Microphone
+  // tracks and the microphone's context are ours to stop and close. A page
+  // source's node and context are the page's: only our branch comes off, so
+  // whatever else the page connected it to (its speakers) keeps playing.
+  const release = (s) => {
+    if (s.closed) return;
+    s.closed = true;
+    for (const ev of UNLOCK_EVENTS) document.removeEventListener(ev, s.unlock, true);
+    s.ctx.onstatechange = null;
+    if (s.stream) for (const t of s.stream.getTracks()) t.stop();
+    // disconnect(undefined) would cut every connection, so only with a node.
+    if (s.node) { try { s.page ? s.src?.disconnect(s.node) : s.src?.disconnect(); } catch {} }
+    try { s.node?.port.postMessage('stop'); } catch {}
+    try { s.node?.disconnect(); } catch {}
+    try { s.mute?.disconnect(); } catch {}
+    if (!s.page) s.ctx.close().catch(() => {});
+    if (session === s) session = null;
+  };
+  const close = () => { if (session) release(session); };
+  const open = (spec) => {
+    close(); // one capture at a time; a new Listen replaces the old one
+    // 0 opening, 1 running, 2 stopped (suspended), 3 failed: pkg/audio/web.go.
+    const c32 = new Int32Array(spec.ctrl);
+    const setState = (v) => Atomics.store(c32, 2, v);
+    let s = null;
+    // Every failure, thrown here or rejected later, ends here: the guest sees
+    // it through audio/input-error, and audio/listen tries again. A refused
+    // microphone lands here too.
+    const fail = (err) => {
+      if (s?.closed) return;
+      console.error('lg audio input:', err);
+      setState(3);
+      if (s) release(s);
+    };
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) throw new Error('no AudioContext in this browser');
+      // The device's own rate, not the output's 44.1 kHz: some browsers
+      // refuse to connect a MediaStream source to a context at another rate.
+      // The guest reads the rate and resamples if it cares.
+      if (factory) page ??= { ctx: new AC(), mod: null, src: null };
+      const ctx = factory ? page.ctx : new AC();
+      const resume = () => { if (ctx.state !== 'running') ctx.resume().catch(() => {}); };
+      s = session = { ctx, page: !!factory, stream: null, src: null, node: null, mute: null,
+                      closed: false, unlock: resume };
+      if (!ctx.audioWorklet) throw new Error('no AudioWorklet in this browser');
+      Atomics.store(c32, 1, ctx.sampleRate);
+      for (const ev of UNLOCK_EVENTS) document.addEventListener(ev, s.unlock, true);
+      moduleURL ??= URL.createObjectURL(new Blob([LG_AUDIO_IN_WORKLET], { type: 'application/javascript' }));
+      let mod, source;
+      if (factory) {
+        // Kept only once they succeed, so a listen after a failure calls fn
+        // (or loads the worklet) again.
+        const keep = (k, p) => { p.catch(() => { if (page?.[k] === p) page[k] = null; }); return p; };
+        mod = page.mod ?? (page.mod = keep('mod', ctx.audioWorklet.addModule(moduleURL)));
+        source = page.src ?? (page.src = keep('src', new Promise((r) => r(factory(ctx)))));
+      } else {
+        // Missing outside a secure context (plain http).
+        if (!navigator.mediaDevices?.getUserMedia) throw new Error('no navigator.mediaDevices (is the page served over https?)');
+        mod = ctx.audioWorklet.addModule(moduleURL);
+        // No processing: echo cancellation and gain control flatten the
+        // music a visualizer wants to hear.
+        source = navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } })
+          .then((stream) => {
+            s.stream = stream;
+            // Closed while the prompt was up: the tracks arrive after release.
+            if (s.closed) { for (const t of stream.getTracks()) t.stop(); throw new Error('closed'); }
+            return ctx.createMediaStreamSource(stream);
+          });
+      }
+      Promise.all([mod, source]).then(([, src]) => {
+        if (s.closed) return;
+        s.src = src;
+        s.node = new AudioWorkletNode(ctx, 'lg-audio-in', {
+          numberOfInputs: 1, numberOfOutputs: 1, outputChannelCount: [1],
+          processorOptions: { cap: spec.cap, data: spec.data, ctrl: spec.ctrl },
+        });
+        src.connect(s.node);
+        // A worklet nothing pulls may never run; route it to the speakers
+        // through silence so the graph keeps it live.
+        s.mute = ctx.createGain();
+        s.mute.gain.value = 0;
+        s.node.connect(s.mute).connect(ctx.destination);
+        const report = () => setState(ctx.state === 'running' ? 1 : 2);
+        ctx.onstatechange = report;
+        report();
+        resume();
+      }).catch(fail);
+    } catch (err) {
+      fail(err);
+    }
+  };
+  // A new fn keeps the page's context: a media element bound to a source in
+  // it can't be bound again in another, so a new fn for the same element
+  // must hand back that element's node. The next listen calls the new fn.
+  return { setSource(fn) { if (fn !== factory) { factory = fn; if (page) page.src = null; } }, open, close };
 })();
 
 // --- LetGoHost request/eval plumbing (-w-host-eval bundles only) ---
@@ -421,6 +562,13 @@ async function startWorkerMode() {
       postMessage({t:'audio-open', spec});
       return {};
     };
+    // Audio input (DRAFT): capture happens on the page; the ring is shared.
+    globalThis._lgAudioInOpen = function(spec) {
+      postMessage({t:'audio-in-open', spec});
+    };
+    globalThis._lgAudioInClose = function() {
+      postMessage({t:'audio-in-close'});
+    };
     // Host-eval (worker): the runtime sets globalThis._lgEval, then calls this to
     // announce readiness; relay to the main thread so it can resolve the gate.
     globalThis._lgRuntimeReady = function() {
@@ -550,6 +698,14 @@ async function startWorkerMode() {
         // Relayed opens are shared.
         console.error('lg audio relay:', err);
         Atomics.store(new Int32Array(e.data.spec.ctrl), 3, 3);
+      }
+    }
+    if (e.data.t === 'audio-in-close') lgAudioIn.close();
+    if (e.data.t === 'audio-in-open') {
+      try { lgAudioIn.open(e.data.spec); }
+      catch (err) {
+        console.error('lg audio input relay:', err);
+        Atomics.store(new Int32Array(e.data.spec.ctrl), 2, 3);
       }
     }
     if (e.data.t === 'emit') {
@@ -702,6 +858,16 @@ async function startMainThreadMode() {
   // Main-thread side of the audio bridge: Go shares the page, so it opens
   // the context directly and pushes slices through the returned handle.
   globalThis._lgAudioOpen = (spec) => lgAudio.open(spec);
+  // open reports its own failures through the state cell; this catches
+  // anything that slips past it, so it never reaches Go as a panic.
+  globalThis._lgAudioInOpen = (spec) => {
+    try { lgAudioIn.open(spec); }
+    catch (err) {
+      console.error('lg audio input:', err);
+      Atomics.store(new Int32Array(spec.ctrl), 2, 3);
+    }
+  };
+  globalThis._lgAudioInClose = () => lgAudioIn.close();
   // Main-thread mode: Go and the sink share globalThis, so set the readiness
   // flag directly when the shell wires (or drops) onSurface.
   globalThis._lgSurfaceNotify = (ready) => { globalThis._lgSurfaceReady = ready; };
