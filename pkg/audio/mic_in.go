@@ -28,15 +28,18 @@ type micIn struct {
 
 func init() { rt.SetAudioInputRoot(&micIn{}) }
 
-// Listen opens the default input device, or does nothing if it is open; after
-// a failed Open it tries again.
+// Listen opens the default input device, or does nothing if it is open and
+// healthy. After a failure, in Open or in a stream that opened (a lost
+// device), it closes what is left and opens again.
 func (in *micIn) Listen() error {
 	in.mu.Lock()
 	defer in.mu.Unlock()
-	if in.started && in.err == nil {
+	if in.started && in.err == nil && in.s != nil && in.s.Err() == nil {
 		return nil
 	}
-	// First call, or a retry after Open failed.
+	if in.s != nil {
+		in.s.Close()
+	}
 	in.started = true
 	in.s, in.err = mic.Open(mic.Config{})
 	return in.err

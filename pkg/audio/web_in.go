@@ -120,7 +120,9 @@ func (in *webIn) closeLocked() {
 }
 
 // Err reports why capture isn't running: Listen's own failure, or the page's
-// (a refused permission, no device). Nil while starting or running.
+// (a refused permission, no device). Nil while starting or running, and while
+// the context waits for a user gesture: that clears by itself, and callers
+// treat Err as final until they listen again.
 func (in *webIn) Err() error {
 	in.mu.Lock()
 	defer in.mu.Unlock()

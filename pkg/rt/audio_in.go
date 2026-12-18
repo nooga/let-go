@@ -32,8 +32,9 @@ import (
 // AudioInput is the host seam for audio/listen and audio/read!.
 type AudioInput interface {
 	// Listen starts capture if it isn't starting or running; after a
-	// failure it tries again. It returns an error when this host can't
-	// capture at all. A source that opens later (a permission prompt, a user
+	// failure it tries again. A backend returns an error when this host
+	// can't capture at all; with no backend linked (a default build) the
+	// no-op returns nil and capture simply never starts. A source that opens later (a permission prompt, a user
 	// gesture) is not an error here: Listening turns true once frames flow,
 	// or Err reports why they never will.
 	Listen() error
@@ -69,8 +70,8 @@ func SetAudioInputRoot(in AudioInput) {
 	}
 }
 
-// AudioInputVia resolves the current *audio-in* binding, a no-op when unbound.
-func AudioInputVia(ec *vm.ExecContext) AudioInput {
+// audioInputVia resolves the current *audio-in* binding, a no-op when unbound.
+func audioInputVia(ec *vm.ExecContext) AudioInput {
 	if v := LookupCoreVar("*audio-in*"); v != nil {
 		if b, ok := ec.Deref(v).(*vm.Boxed); ok {
 			if in, ok := b.Unbox().(AudioInput); ok {
@@ -84,11 +85,11 @@ func AudioInputVia(ec *vm.ExecContext) AudioInput {
 func installAudioInputFns(ns *vm.Namespace) {
 	def := func(name string, fn func(AudioInput, []vm.Value) (vm.Value, error)) {
 		ns.Def(name, vm.NewCtxNativeFn(name, func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
-			return fn(AudioInputVia(ec), vs)
+			return fn(audioInputVia(ec), vs)
 		}))
 	}
 
-	// (audio/listen) -> nil. Starts capture; throws if the host has none.
+	// (audio/listen) -> nil. Starts capture; throws if the linked backend cannot capture.
 	def("listen", func(in AudioInput, vs []vm.Value) (vm.Value, error) {
 		if len(vs) != 0 {
 			return vm.NIL, fmt.Errorf("audio/listen expects no args, got %d", len(vs))
