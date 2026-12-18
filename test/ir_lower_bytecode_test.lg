@@ -169,3 +169,9 @@
                 (t22))
   (same-on-both (defn t23 [] (let [z (read-key)] (when (= (read-key) "x") z) :done))
                 (t23)))
+
+(deftest unary-minus-overflow
+  (doseq [ir? [false true]]
+    (let [neg @(binding [*ir-compile* ir? *ir-compile-strict* ir?]
+                 (eval '(defn t24 [x] (- x))))]
+      (is (thrown-with-msg? Exception #"integer overflow" (neg Long/MIN_VALUE))))))
