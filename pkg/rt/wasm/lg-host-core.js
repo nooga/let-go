@@ -112,6 +112,8 @@ window.LetGoHost = (function() {
     // so the file is heard. Call it before the program's audio/listen. fn
     // runs once, at the first listen (again only if it failed); ctx lives
     // for the page, and unlisten leaves the page's own connections playing.
+    // Calling it again with a new fn keeps ctx: reuse a node made earlier
+    // for an element, since an element takes only one MediaElementSource.
     setAudioInput(fn) { lgAudioIn.setSource(fn); },
     // Internal — invoked by the runtime/relay code below.
     _output(s) { if (outputSink) outputSink(s); else outputBuffer.push(s); },
@@ -248,8 +250,12 @@ const lgAudio = (() => {
 const LG_AUDIO_IN_WORKLET = `
 class LgAudioIn extends AudioWorkletProcessor {
   constructor(o) { super(); this.cap = o.processorOptions.cap; this.buf = new Float32Array(o.processorOptions.data);
-    this.c = new Int32Array(o.processorOptions.ctrl); }
-  process(ins) { const chs = ins[0]; if (!chs || chs.length === 0) return true;
+    this.c = new Int32Array(o.processorOptions.ctrl);
+    // A page source's context outlives the session, so release says stop:
+    // returning false lets the processor, and the ring it holds, be freed.
+    this.port.onmessage = () => { this.done = true; }; }
+  process(ins) { if (this.done) return false;
+    const chs = ins[0]; if (!chs || chs.length === 0) return true;
     const n = chs[0].length, k = chs.length, cap = this.cap; let w = Atomics.load(this.c, 0);
     for (let i = 0; i < n; i++) { let v = 0; for (let j = 0; j < k; j++) v += chs[j][i];
       this.buf[(w >>> 0) % cap] = v / k; w = (w + 1) | 0; }
@@ -280,6 +286,7 @@ const lgAudioIn = (() => {
     if (s.stream) for (const t of s.stream.getTracks()) t.stop();
     // disconnect(undefined) would cut every connection, so only with a node.
     if (s.node) { try { s.page ? s.src?.disconnect(s.node) : s.src?.disconnect(); } catch {} }
+    try { s.node?.port.postMessage('stop'); } catch {}
     try { s.node?.disconnect(); } catch {}
     try { s.mute?.disconnect(); } catch {}
     if (!s.page) s.ctx.close().catch(() => {});
@@ -359,7 +366,10 @@ const lgAudioIn = (() => {
       fail(err);
     }
   };
-  return { setSource(fn) { factory = fn; page = null; }, open, close };
+  // A new fn keeps the page's context: a media element bound to a source in
+  // it can't be bound again in another, so a new fn for the same element
+  // must hand back that element's node. The next listen calls the new fn.
+  return { setSource(fn) { if (fn !== factory) { factory = fn; if (page) page.src = null; } }, open, close };
 })();
 
 // --- LetGoHost request/eval plumbing (-w-host-eval bundles only) ---

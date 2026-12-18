@@ -46,7 +46,8 @@ class FakeNode {
     if (n === undefined) this.outs.clear(); else this.outs.delete(n);
   }
 }
-globalThis.AudioWorkletNode = class extends FakeNode {};
+let stops = 0;
+globalThis.AudioWorkletNode = class extends FakeNode { port = { postMessage: () => { stops++; } }; };
 globalThis.window = { AudioContext: class {
   constructor() { contexts++; }
   sampleRate = 48000;
@@ -79,6 +80,7 @@ const check = (ok, what) => { if (!ok) throw new Error(what); };
     el.connect(ctx.destination); // the page plays the file too
     return el;
   });
+  // The throwing source already made the page's context; later ones reuse it.
   const before = contexts;
   for (let i = 0; i < 2; i++) {
     sp = spec();
@@ -90,9 +92,20 @@ const check = (ok, what) => { if (!ok) throw new Error(what); };
     check(el.outs.size === 1, 'unlisten cut the page source from its speakers');
   }
   check(calls === 1, 'factory called ' + calls + ' times');
-  check(contexts === before + 1, 'page source got ' + (contexts - before) + ' contexts');
+  check(stops === 2, 'worklet told to stop ' + stops + ' times, want 2');
+  check(contexts === before, 'page source made ' + (contexts - before) + ' new contexts');
   check(closes === 0, 'the page source context was closed');
   check(listeners.size === 0, 'page source left listeners');
+
+  // A new fn keeps the page's context, and the next listen calls it.
+  const first = el;
+  lgAudioIn.setSource((ctx) => { calls++; return first; });
+  sp = spec();
+  lgAudioIn.open(sp);
+  await tick(); await tick();
+  check(state(sp) === 1, 'new fn: state ' + state(sp));
+  check(calls === 2 && contexts === before, 'new fn: calls ' + calls + ', contexts ' + (contexts - before));
+  lgAudioIn.close();
 
   // The microphone on a page without mediaDevices (plain http).
   lgAudioIn.setSource(null);
