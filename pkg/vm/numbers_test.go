@@ -31,3 +31,48 @@ func TestToIntFloatSpecialValues(t *testing.T) {
 		})
 	}
 }
+
+// NaN is unordered against a Ratio or a BigDecimal: every comparison answers
+// false, as it does against an Int, a Float or a BigInt (#1160).
+func TestNaNIsUnorderedAgainstRatioAndBigDecimal(t *testing.T) {
+	nan := Float(math.NaN())
+	others := []struct {
+		name string
+		v    Value
+	}{
+		{name: "ratio", v: NewRatioFromInts(1, 2)},
+		{name: "bigdecimal", v: NewBigDecimalFromInt64(1)},
+	}
+	cmps := []struct {
+		name string
+		fn   func(a, b Value) (bool, error)
+	}{
+		{name: "<", fn: NumLt},
+		{name: "<=", fn: NumLe},
+		{name: ">", fn: NumGt},
+		{name: ">=", fn: NumGe},
+		{name: "==", fn: func(a, b Value) (bool, error) { return NumEquivalent(a, b), nil }},
+	}
+	for _, o := range others {
+		for _, c := range cmps {
+			pairs := []struct {
+				name string
+				a, b Value
+			}{
+				{name: o.name + " " + c.name + " NaN", a: o.v, b: nan},
+				{name: "NaN " + c.name + " " + o.name, a: nan, b: o.v},
+			}
+			for _, pair := range pairs {
+				t.Run(pair.name, func(t *testing.T) {
+					got, err := c.fn(pair.a, pair.b)
+					if err != nil {
+						t.Fatalf("(%s %v %v) error: %v", c.name, pair.a, pair.b, err)
+					}
+					if got {
+						t.Fatalf("(%s %v %v) = true, want false", c.name, pair.a, pair.b)
+					}
+				})
+			}
+		}
+	}
+}
