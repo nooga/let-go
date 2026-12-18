@@ -129,7 +129,7 @@
 (def ^:private typed-array-spec "*vm.TypedArray")
 
 ;; element kind -> the vm.ArrayKind constant a runtime kind check compares to
-(def ^:private array-kind-consts
+(def array-kind-consts
   {:float "ArrayFloat" :int "ArrayInt" :byte "ArrayByte" :object "ArrayObject"})
 
 (defn- array-elem-kind [t]
@@ -4333,7 +4333,7 @@
        (= "vm.Value" (function-return-spec f))
        (every? (fn [s] (= "vm.Value" s)) (function-param-specs f))))
 
-(def ^:private boxable-return-specs
+(def boxable-return-specs
   ;; Return specs the override wrapper can lift back to vm.Value with a single
   ;; constructor. Deliberately mirrors box-as-value's type set — anything it
   ;; can't box must stay off the override path.
@@ -4351,8 +4351,9 @@
   ;;
   ;; Params are NOT coerced here on purpose. Unboxing an arg requires knowing the
   ;; runtime value really is that primitive, which the direct-call path proves at
-  ;; the call site (coerce-arg-to-type) but a dynamic override boundary cannot.
-  ;; Typed params therefore remain ineligible; only the return side is lifted.
+  ;; the call site (coerce-arg-to-type). A fn with typed params registers through
+  ;; pipeline.lg's override-guarded? instead (#1183), whose wrapper checks each
+  ;; arg's type at runtime and falls back to bytecode when one doesn't match.
   (and (not (ir/fn-variadic? f))
        (contains? boxable-return-specs (function-return-spec f))
        (every? (fn [s] (= "vm.Value" s)) (function-param-specs f))))
