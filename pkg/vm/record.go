@@ -286,10 +286,20 @@ func (r *Record) Empty() Collection {
 	return &Record{rtype: r.rtype, fields: make([]Value, len(r.rtype.fields)), extra: EmptyPersistentMap}
 }
 
+// Conj adds a [k v] pair, given as a map entry or a two-element vector, or
+// every entry of a map, as PersistentMap.Conj does. Anything else, such as a
+// set or a string, leaves the record as it is: only a vector is a pair, so a
+// two-element set must not become a key and a value.
 func (r *Record) Conj(value Value) Collection {
-	// Conj a [k v] pair
-	if av, ok := value.(ArrayVector); ok && len(av) == 2 {
-		return r.Assoc(av[0], av[1]).(Collection)
+	if k, v, ok := conjPair(value); ok {
+		return r.Assoc(k, v).(Collection)
+	}
+	if isMapValue(value) {
+		var result Collection = r
+		for s := value.(Sequable).Seq(); s != nil && s != EmptyList; s = s.Next() {
+			result = result.Conj(s.First())
+		}
+		return result
 	}
 	return r
 }

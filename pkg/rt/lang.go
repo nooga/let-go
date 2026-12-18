@@ -942,8 +942,18 @@ func isMapType(v vm.Value) bool {
 	return false
 }
 
+// conjTakesEntries reports whether conj onto coll takes map entries, so that
+// anything else is an error, as in Clojure. A record is one, though it is not
+// a map type elsewhere.
+func conjTakesEntries(coll vm.Value) bool {
+	if _, ok := coll.(*vm.Record); ok {
+		return true
+	}
+	return isMapType(coll)
+}
+
 func canConjMapEntry(v vm.Value) bool {
-	if isMapType(v) {
+	if conjTakesEntries(v) {
 		return true
 	}
 	if _, _, ok := vm.MapEntryKV(v); ok {
@@ -2228,7 +2238,7 @@ func installLangNS() {
 			}
 		}
 		for i := 1; i < len(vs); i++ {
-			if isMapType(seq) && !canConjMapEntry(vs[i]) {
+			if conjTakesEntries(seq) && !canConjMapEntry(vs[i]) {
 				return vm.NIL, fmt.Errorf("conj expected map entry")
 			}
 			seq = seq.Conj(vs[i])
