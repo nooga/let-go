@@ -437,8 +437,7 @@ func (m *SortedMap) Empty() Collection {
 func (m *SortedMap) ComparatorFn() Value { return m.order.fn }
 
 func (m *SortedMap) Conj(value Value) Collection {
-	// Accept [k v] vectors or MapEntry-like things
-	if k, v, ok := MapEntryKV(value); ok {
+	if k, v, ok := conjPair(value); ok {
 		return m.assocImpl(k, v)
 	}
 	// Accept another map
@@ -457,6 +456,14 @@ func (m *SortedMap) Conj(value Value) Collection {
 			if k, v, ok := MapEntryKV(e); ok {
 				result = result.assocImpl(k, v)
 			}
+		}
+		return result
+	}
+	switch value.(type) {
+	case *Record, Map, *TransientMap:
+		var result Collection = m
+		for s := value.(Sequable).Seq(); s != nil && s != EmptyList; s = s.Next() {
+			result = result.Conj(s.First())
 		}
 		return result
 	}

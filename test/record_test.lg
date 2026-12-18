@@ -122,6 +122,8 @@
   (is (= {:x 1 :y 2} (conj {} (sorted-map :x 1 :y 2))))
   (is (= {:x 1 :y 2} (merge {} (sorted-map :x 1 :y 2))))
   (is (= {:x 3 :y 4} (conj {} (->Point 3 4))))
+  (is (= {:x 3 :y 4 :z 5} (merge (sorted-map :y 0) (assoc (->Point 3 4) :z 5))))
+  (is (= {:x 1} (conj (sorted-map) (with-meta [:x 1] {:tag :pair}))))
   (is (thrown? Exception (conj {:x 0} #{:a :b})))
   (is (= {:x 0 :a 1} (conj {:x 0} (vec [:a 1])))))
 
