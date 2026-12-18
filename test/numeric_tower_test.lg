@@ -26,6 +26,11 @@
     (is (= 3.0 (+ 1.5 1.5)))
     (is (float? (+ 1.5 1.5))))
 
+  (testing "NaN propagates through BigDecimal arithmetic"
+    (is (NaN? (+ 1M ##NaN)))
+    (is (NaN? (- ##NaN 1M)))
+    (is (NaN? (* 2M ##NaN))))
+
   (testing "int + int stays int"
     (is (= 3 (+ 1 2)))
     (is (int? (+ 1 2)))))
