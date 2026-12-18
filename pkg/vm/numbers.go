@@ -1224,7 +1224,7 @@ var (
 //   - Ratio ⊕ Float → Float
 //   - Ratio ⊕ BigDecimal → BigDecimal
 //   - BigDecimal ⊕ (Int|BigInt|BigDecimal) → BigDecimal
-//   - BigDecimal ⊕ Float → BigDecimal
+//   - BigDecimal ⊕ Float → BigDecimal, except NaN (big.Float cannot represent it)
 func numBinOpFallback(a, b Value, rop ratOp, bop bdOp, fop floatOp) (Value, error) {
 	// If either is BigDecimal, promote to BigDecimal
 	if ad, ok := a.(*BigDecimal); ok {
@@ -1232,12 +1232,18 @@ func numBinOpFallback(a, b Value, rop ratOp, bop bdOp, fop floatOp) (Value, erro
 			return NewBigDecimal(bop(ad.val, bd.val)), nil
 		}
 		if bf, ok := ToFloat(b); ok {
+			if math.IsNaN(bf) {
+				return Float(bf), nil
+			}
 			bv := new(big.Float).SetPrec(bigDecimalPrec).SetFloat64(bf)
 			return NewBigDecimal(bop(ad.val, bv)), nil
 		}
 	}
 	if bd, ok := b.(*BigDecimal); ok {
 		if af, ok := ToFloat(a); ok {
+			if math.IsNaN(af) {
+				return Float(af), nil
+			}
 			av := new(big.Float).SetPrec(bigDecimalPrec).SetFloat64(af)
 			return NewBigDecimal(bop(av, bd.val)), nil
 		}
