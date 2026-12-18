@@ -698,9 +698,18 @@ func readNumber(r *LispReader, ru rune) (vm.Value, error) {
 			return vm.MaybeDowngrade(bi), nil
 		}
 	}
-	// Octal literal: 0377
-	if len(numStr) > 1 && numStr[0] == '0' && numStr[1] >= '0' && numStr[1] <= '7' {
-		if i, err := strconv.ParseInt(numStr[1:], 8, 64); err == nil {
+	// Octal literal: 0377. Leading-zero integer literals are octal, so
+	// digits outside 0-7 (08, 018) are reader errors instead of silently
+	// falling through to decimal parsing.
+	digits := numStr
+	if len(digits) > 0 && digits[0] == '+' {
+		digits = digits[1:]
+	}
+	if len(digits) > 1 && digits[0] == '0' && strings.Trim(digits, "0123456789") == "" {
+		if strings.Trim(digits[1:], "01234567") != "" {
+			return vm.NIL, NewReaderError(r, fmt.Sprintf("invalid number: %s", sn))
+		}
+		if i, err := strconv.ParseInt(digits[1:], 8, 64); err == nil {
 			if neg {
 				i = -i
 			}
