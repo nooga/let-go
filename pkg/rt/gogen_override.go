@@ -16,12 +16,12 @@ import (
 // Go-native overrides for generated IR-stack namespaces.
 //
 // A Go-lowered package's init() registers its defns here. While a namespace's
-// chunk first runs (bytecode replay or source compile), each def of an
-// overridden name binds the native fn in place of the bytecode fn it built
-// (defRootOverride), so a value the chunk captures later, such as
-// (def effect {:draw work}), holds the native fn. When the load finishes the
-// host drains the pending overrides for that namespace, which installs any the
-// chunk never defined.
+// chunk first runs (bytecode replay or source compile, inside
+// BeginGoOverrideLoad), each def of an overridden name binds the native fn in
+// place of the bytecode fn it built (defRootOverride), so a value the chunk
+// captures later, such as (def effect {:draw work}), holds the native fn. When
+// the load finishes the host drains the pending overrides for that namespace,
+// which installs any the chunk never defined.
 //
 // Without any registrations (no gogen_ir build tag, no generated packages
 // imported), the maps stay empty and the hook is a single map lookup.
@@ -170,6 +170,48 @@ func GoOverrideFallback(nsName, name string) vm.Fn {
 	return goOverrideFallbacks[nsName][name]
 }
 
+// loadingGoOverrideNS counts, by namespace, the loads in progress that
+// opened a window with BeginGoOverrideLoad. Copied on write, like
+// armedGoOverrides; nil when no load is open.
+var (
+	loadingGoOverrideNSMu sync.Mutex
+	loadingGoOverrideNS   atomic.Pointer[map[string]int]
+)
+
+// BeginGoOverrideLoad marks nsName's chunk as running, so its own defs of
+// overridden names bind the native fns (defRootOverride), and returns the
+// func that ends the mark. Call it around running the chunk and call the
+// returned func whether or not the chunk fails: a failed load must not leave
+// a later REPL def of the same name bound to the override. A load path that
+// does not call it keeps the old order, where ApplyGoOverrides swaps the
+// overrides in after the chunk.
+func BeginGoOverrideLoad(nsName string) (end func()) {
+	if armedGoOverrides.Load() == nil {
+		return func() {}
+	}
+	adjustGoOverrideLoad(nsName, 1)
+	return func() { adjustGoOverrideLoad(nsName, -1) }
+}
+
+func adjustGoOverrideLoad(nsName string, delta int) {
+	loadingGoOverrideNSMu.Lock()
+	defer loadingGoOverrideNSMu.Unlock()
+	next := map[string]int{}
+	if cur := loadingGoOverrideNS.Load(); cur != nil {
+		for k, v := range *cur {
+			next[k] = v
+		}
+	}
+	if next[nsName] += delta; next[nsName] <= 0 {
+		delete(next, nsName)
+	}
+	if len(next) == 0 {
+		loadingGoOverrideNS.Store(nil)
+		return
+	}
+	loadingGoOverrideNS.Store(&next)
+}
+
 // armedGoOverrides is a copy of pendingGoOverrides for defRootOverride, which
 // runs on whichever goroutine executes a def or set! and so reads it without
 // a lock. Republished whenever pendingGoOverrides changes; nil when it is
@@ -192,15 +234,20 @@ func publishPendingGoOverrides() {
 	armedGoOverrides.Store(&snap)
 }
 
-// defRootOverride is vm.DefRootHook. An override still pending for v means
-// v's namespace has not finished its first load, so this def is the
-// namespace's own: a compiled fn stored into the var is kept as the
-// override's fallback, and the native fn is stored instead. Once the load's
-// ApplyGoOverrides drains the namespace, a later def (a REPL redefinition,
-// alter-var-root) binds what it is given. Anything else passes through.
+// defRootOverride is vm.DefRootHook. While v's namespace is loading
+// (BeginGoOverrideLoad) and its override is still pending, that is, before
+// the namespace's first load has drained it, the def is the namespace's own:
+// a compiled fn stored into the var is kept as the override's fallback, and
+// the native fn is stored instead. Any other def, such as a REPL
+// redefinition or alter-var-root, binds what it is given, as does anything
+// that is not a compiled fn.
 func defRootOverride(v *vm.Var, val vm.Value) vm.Value {
 	armed := armedGoOverrides.Load()
 	if armed == nil {
+		return val
+	}
+	loading := loadingGoOverrideNS.Load()
+	if loading == nil || (*loading)[v.NS()] == 0 {
 		return val
 	}
 	fn := (*armed)[v.NS()][v.VarName()]

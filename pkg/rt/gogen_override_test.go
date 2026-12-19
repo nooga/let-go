@@ -175,12 +175,14 @@ func TestRecordGoOverrideFallbackKeepsOnlyCompiledFns(t *testing.T) {
 	}
 }
 
-// Until its namespace's first load finishes, a def of an overridden name binds
+// While its namespace's first load runs, a def of an overridden name binds
 // the override and keeps the compiled fn as the override's fallback (#1183),
-// so a value the chunk captures afterwards holds the native fn. For another
-// name, for a value that is not a compiled fn, and once ApplyGoOverrides has
-// drained the namespace (a REPL redefinition), the def binds what it is given.
-func TestDefRootOverrideBindsUntilItsNamespaceLoads(t *testing.T) {
+// so a value the chunk captures afterwards holds the native fn. Outside a
+// load (a namespace entered with in-ns at the REPL, or a load that failed and
+// never drained), for another name, for a value that is not a compiled fn,
+// and once ApplyGoOverrides has drained the namespace, the def binds what it
+// is given.
+func TestDefRootOverrideBindsOnlyDuringItsNamespacesFirstLoad(t *testing.T) {
 	const ns = "test.gogen-defroot"
 	reset := func() {
 		delete(pendingGoOverrides, ns)
@@ -205,6 +207,11 @@ func TestDefRootOverrideBindsUntilItsNamespaceLoads(t *testing.T) {
 	other := target.Def("other", vm.NIL)
 	compiled := vm.MakeFunc(1, false, nil)
 
+	if got := defRootOverride(work, compiled); got != compiled {
+		t.Fatalf("outside a load (in-ns at the REPL): got %v, want the compiled fn", got)
+	}
+
+	end := BeginGoOverrideLoad(ns)
 	if got := defRootOverride(work, compiled); got != override {
 		t.Fatalf("during the load: got %v, want the override", got)
 	}
@@ -217,14 +224,25 @@ func TestDefRootOverrideBindsUntilItsNamespaceLoads(t *testing.T) {
 	if got := defRootOverride(other, compiled); got != compiled {
 		t.Fatalf("a name with no override was replaced: got %v", got)
 	}
+	end()
 
+	// The load failed: its override is still pending, but the window closed.
+	fixed := vm.MakeFunc(1, false, nil)
+	if got := defRootOverride(work, fixed); got != fixed {
+		t.Fatalf("a REPL def after a failed load: got %v, want the fn it was given", got)
+	}
+
+	end = BeginGoOverrideLoad(ns)
+	if got := defRootOverride(work, compiled); got != override {
+		t.Fatalf("during the retried load: got %v, want the override", got)
+	}
+	end()
 	work.SetRoot(override)
 	ApplyGoOverrides(target)
-	if got := GoOverrideFallback(ns, "work"); got != compiled {
-		t.Fatalf("ApplyGoOverrides lost the fallback: got %v", got)
-	}
+	end = BeginGoOverrideLoad(ns)
+	defer end()
 	redef := vm.MakeFunc(1, false, nil)
 	if got := defRootOverride(work, redef); got != redef {
-		t.Fatalf("after the load (a REPL redefinition): got %v, want the fn it was given", got)
+		t.Fatalf("after the namespace drained: got %v, want the fn it was given", got)
 	}
 }
