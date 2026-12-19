@@ -136,3 +136,14 @@
     (let [p (assoc (->Point 3 4) :z 5)]
       (is (= [:x :y :z] (map key p)))
       (is (= [3 4 5] (map val p))))))
+
+(deftest record-keeps-metadata
+  (let [p (with-meta (->Point 0 0) {:m 1})]
+    (is (= {:m 1} (meta (assoc p :x 1))))
+    (is (= {:m 1} (meta (assoc p :z 1))))
+    (is (= {:m 1} (meta (conj p [:x 1]))))
+    (is (= {:m 1} (meta (merge p {:x 2}))))
+    (is (= {:m 1} (meta (dissoc (assoc p :z 1) :z))))
+    (testing "dissoc of a field gives a map that keeps the metadata"
+      (is (not (record? (dissoc p :x))))
+      (is (= {:m 1} (meta (dissoc p :x)))))))
