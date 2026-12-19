@@ -167,7 +167,10 @@ func loadNamespaces(unit *bytecode.ExecUnit, skip *vm.CodeChunk) error {
 		if chunk == nil || chunk == skip {
 			continue
 		}
-		if err := runUnitChunk(unit, chunk); err != nil {
+		endOverrides := BeginGoOverrideLoad(name)
+		err := runUnitChunk(unit, chunk)
+		endOverrides()
+		if err != nil {
 			return fmt.Errorf("loading namespace %s: %w", name, err)
 		}
 		if ns := LookupNS(name); ns != nil {
