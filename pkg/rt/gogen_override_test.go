@@ -174,3 +174,57 @@ func TestRecordGoOverrideFallbackKeepsOnlyCompiledFns(t *testing.T) {
 		t.Fatalf("a NativeFn was recorded as a fallback: %v", got)
 	}
 }
+
+// Until its namespace's first load finishes, a def of an overridden name binds
+// the override and keeps the compiled fn as the override's fallback (#1183),
+// so a value the chunk captures afterwards holds the native fn. For another
+// name, for a value that is not a compiled fn, and once ApplyGoOverrides has
+// drained the namespace (a REPL redefinition), the def binds what it is given.
+func TestDefRootOverrideBindsUntilItsNamespaceLoads(t *testing.T) {
+	const ns = "test.gogen-defroot"
+	reset := func() {
+		delete(pendingGoOverrides, ns)
+		delete(installedGoOverrides, ns)
+		publishPendingGoOverrides()
+		goOverrideFallbacksMu.Lock()
+		delete(goOverrideFallbacks, ns)
+		goOverrideFallbacksMu.Unlock()
+	}
+	reset()
+	t.Cleanup(reset)
+	if LookupNS(ns) != nil {
+		t.Fatalf("precondition: ns %q should not exist yet", ns)
+	}
+	override := vm.NewCtxNativeFn("work", func(*vm.ExecContext, []vm.Value) (vm.Value, error) { return vm.NIL, nil })
+	RegisterGoOverrides(ns, map[string]vm.Value{"work": override})
+	if vm.DefRootHook == nil {
+		t.Fatalf("RegisterGoOverrides did not set vm.DefRootHook")
+	}
+	target := vm.NewNamespace(ns)
+	work := target.Def("work", vm.NIL)
+	other := target.Def("other", vm.NIL)
+	compiled := vm.MakeFunc(1, false, nil)
+
+	if got := defRootOverride(work, compiled); got != override {
+		t.Fatalf("during the load: got %v, want the override", got)
+	}
+	if got := GoOverrideFallback(ns, "work"); got != compiled {
+		t.Fatalf("fallback = %v, want the compiled fn the def was given", got)
+	}
+	if got := defRootOverride(work, vm.MakeInt(7)); got != vm.MakeInt(7) {
+		t.Fatalf("a non-fn value was replaced: got %v", got)
+	}
+	if got := defRootOverride(other, compiled); got != compiled {
+		t.Fatalf("a name with no override was replaced: got %v", got)
+	}
+
+	work.SetRoot(override)
+	ApplyGoOverrides(target)
+	if got := GoOverrideFallback(ns, "work"); got != compiled {
+		t.Fatalf("ApplyGoOverrides lost the fallback: got %v", got)
+	}
+	redef := vm.MakeFunc(1, false, nil)
+	if got := defRootOverride(work, redef); got != redef {
+		t.Fatalf("after the load (a REPL redefinition): got %v, want the fn it was given", got)
+	}
+}
