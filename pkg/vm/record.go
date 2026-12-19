@@ -242,11 +242,11 @@ func (r *Record) Assoc(key Value, val Value) Associative {
 			newFields := make([]Value, len(r.fields))
 			copy(newFields, r.fields)
 			newFields[idx] = val
-			return &Record{rtype: r.rtype, fields: newFields, extra: r.extra}
+			return &Record{rtype: r.rtype, fields: newFields, extra: r.extra, meta: r.meta}
 		}
 	}
 	// Otherwise, add to extra
-	return &Record{rtype: r.rtype, fields: r.fields, extra: r.extra.Assoc(key, val).(*PersistentMap)}
+	return &Record{rtype: r.rtype, fields: r.fields, extra: r.extra.Assoc(key, val).(*PersistentMap), meta: r.meta}
 }
 
 func (r *Record) Dissoc(key Value) Associative {
@@ -263,10 +263,15 @@ func (r *Record) Dissoc(key Value) Associative {
 				}
 				m = m.Assoc(field, v).(*PersistentMap)
 			}
+			// Without a field it is no longer a record; the plain map keeps
+			// the record's metadata, as in Clojure.
+			if r.meta != nil {
+				return m.WithMeta(r.meta).(*PersistentMap)
+			}
 			return m
 		}
 	}
-	return &Record{rtype: r.rtype, fields: r.fields, extra: r.extra.Dissoc(key).(*PersistentMap)}
+	return &Record{rtype: r.rtype, fields: r.fields, extra: r.extra.Dissoc(key).(*PersistentMap), meta: r.meta}
 }
 
 // --- Collection ---
