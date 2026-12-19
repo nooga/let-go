@@ -8,16 +8,20 @@ package rt
 import (
 	"fmt"
 	"sync"
+	"sync/atomic"
 
 	"github.com/nooga/let-go/pkg/vm"
 )
 
 // Go-native overrides for generated IR-stack namespaces.
 //
-// A Go-lowered package's init() registers its defns here. When the host
-// resolver finishes loading a namespace (bytecode replay or source compile),
-// it drains the pending overrides for that namespace, clobbering any vars
-// the bytecode/source path produced with native Go implementations.
+// A Go-lowered package's init() registers its defns here. While a namespace's
+// chunk first runs (bytecode replay or source compile), each def of an
+// overridden name binds the native fn in place of the bytecode fn it built
+// (defRootOverride), so a value the chunk captures later, such as
+// (def effect {:draw work}), holds the native fn. When the load finishes the
+// host drains the pending overrides for that namespace, which installs any the
+// chunk never defined.
 //
 // Without any registrations (no gogen_ir build tag, no generated packages
 // imported), the maps stay empty and the hook is a single map lookup.
@@ -53,6 +57,9 @@ func RegisterGoOverrides(nsName string, defs map[string]vm.Value) {
 	if len(defs) == 0 {
 		return
 	}
+	// Registration runs from the lowered packages' init(), before any code
+	// executes a def, so this write races nothing.
+	vm.DefRootHook = defRootOverride
 	if ns := readyNS(nsName); ns != nil {
 		for name, fn := range defs {
 			installGoOverride(ns, name, fn)
@@ -67,6 +74,7 @@ func RegisterGoOverrides(nsName string, defs map[string]vm.Value) {
 	for k, v := range defs {
 		existing[k] = v
 	}
+	publishPendingGoOverrides()
 }
 
 // installedGoOverrides holds every override installed so far, by namespace,
@@ -144,10 +152,10 @@ func recordGoOverrideFallback(nsName, name string, prev vm.Value) {
 // signature.
 func CallGoOverrideFallback(ec *vm.ExecContext, nsName, name string, args []vm.Value) (vm.Value, error) {
 	fb := GoOverrideFallback(nsName, name)
-	// Not reached by a lowered defn: an override installs only after its
-	// namespace's chunk has run, so the var already holds the bytecode fn,
-	// which installGoOverride records. The error covers an override
-	// registered for a var nothing defined.
+	// Not reached by a lowered defn: its namespace's own def records the
+	// bytecode fn (defRootOverride), and an override installed after the
+	// chunk ran finds the bytecode fn on the var (installGoOverride). The
+	// error covers an override registered for a var nothing defined.
 	if fb == nil {
 		return vm.NIL, fmt.Errorf("%s/%s: arguments don't match its lowered signature, and there is no bytecode fn to call instead", nsName, name)
 	}
@@ -162,6 +170,55 @@ func GoOverrideFallback(nsName, name string) vm.Fn {
 	return goOverrideFallbacks[nsName][name]
 }
 
+// armedGoOverrides is a copy of pendingGoOverrides for defRootOverride, which
+// runs on whichever goroutine executes a def or set! and so reads it without
+// a lock. Republished whenever pendingGoOverrides changes; nil when it is
+// empty. The inner maps are never written after they are published.
+var armedGoOverrides atomic.Pointer[map[string]map[string]vm.Value]
+
+func publishPendingGoOverrides() {
+	if len(pendingGoOverrides) == 0 {
+		armedGoOverrides.Store(nil)
+		return
+	}
+	snap := make(map[string]map[string]vm.Value, len(pendingGoOverrides))
+	for ns, defs := range pendingGoOverrides {
+		cp := make(map[string]vm.Value, len(defs))
+		for name, fn := range defs {
+			cp[name] = fn
+		}
+		snap[ns] = cp
+	}
+	armedGoOverrides.Store(&snap)
+}
+
+// defRootOverride is vm.DefRootHook. An override still pending for v means
+// v's namespace has not finished its first load, so this def is the
+// namespace's own: a compiled fn stored into the var is kept as the
+// override's fallback, and the native fn is stored instead. Once the load's
+// ApplyGoOverrides drains the namespace, a later def (a REPL redefinition,
+// alter-var-root) binds what it is given. Anything else passes through.
+func defRootOverride(v *vm.Var, val vm.Value) vm.Value {
+	armed := armedGoOverrides.Load()
+	if armed == nil {
+		return val
+	}
+	fn := (*armed)[v.NS()][v.VarName()]
+	if fn == nil {
+		return val
+	}
+	switch val.(type) {
+	case *vm.Func, *vm.Closure:
+	default:
+		return val
+	}
+	recordGoOverrideFallback(v.NS(), v.VarName(), val)
+	if nf, ok := fn.(*vm.NativeFn); ok {
+		nf.SetName(v.VarName())
+	}
+	return fn
+}
+
 // ApplyGoOverrides installs any pending overrides for ns, then puts back every
 // override already installed on it, replacing whatever the bytecode or source
 // load that just finished produced. No-op for a namespace with no overrides.
@@ -174,6 +231,7 @@ func ApplyGoOverrides(ns *vm.Namespace) {
 			installGoOverride(ns, name, fn)
 		}
 		delete(pendingGoOverrides, ns.Name())
+		publishPendingGoOverrides()
 	}
 	for name, fn := range installedGoOverrides[ns.Name()] {
 		if v := ns.LookupLocal(vm.Symbol(name)); v == nil || v.Deref() != fn {
