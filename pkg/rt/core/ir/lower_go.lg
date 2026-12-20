@@ -252,6 +252,10 @@
 (defn- vm-call [name args]
   (gogen/call (vm-sel name) args))
 
+(defn- boxed-rest-args []
+  (gogen/call (gogen/field-sel (gogen/ident "rt") "BoxRestArgs")
+              [(gogen/ident (go-args-name "args"))]))
+
 (defn- boxed-vector-expr [xs]
   (if (zero? (count xs))
     (vm-sel "EmptyVector")
@@ -1398,10 +1402,9 @@
 
           (= op :load-arg)
           (if (and (ir/fn-variadic? f) (= aux (dec (ir/fn-arity f))))
-            (let [rest-var (go-args-name (if (function-needs-recur-fn? f) "args0" "args"))]
-              (gogen/call
-                (gogen/field-sel (gogen/ident "rt") "BoxRestArgs")
-                [(gogen/ident rest-var)]))
+            (if (function-needs-recur-fn? f)
+              (gogen/ident (go-args-name "args0"))
+              (boxed-rest-args))
             (gogen/ident (go-arg-name (if (function-needs-recur-fn? f) "a" "arg") aux)))
 
           (= op :load-var)
@@ -1920,14 +1923,8 @@
       (conj assigns (gogen/goto-stmt (label-name (ir/branch-target-target bt)))))))
 
 (defn- recur-fn-arg-expr [f closed-exprs nid i variadic-slot?]
-  "Expression assigned to recur loop-slot i (`a<i>`) at a recur-fn back-edge.
-   Coerces the arg to the SLOT's type (param-go-spec) instead of unconditionally
-   boxing to vm.Value: a native slot (int/float64/…) whose arg already has that
-   type gets the raw expr (`a0 = v4`, no box); box/unbox only across a genuine
-   vm.Value boundary. The variadic rest slot (args0 []vm.Value) still boxes.
-   Shared by BOTH recur-fn emitters (lower-terminator + the structured :tail
-   case) so they can't diverge — the divergence that left the back-edge boxing
-   an int slot after the loop-local was fixed to int."
+  "Expression for recur slot i, or nil if the argument cannot be assigned.
+   A recur bypasses the call-site guards, so a native slot needs a proven type."
   (if variadic-slot?
     (box-as-value f closed-exprs nid)
     (let [target-spec (param-go-spec f i)
@@ -1950,9 +1947,25 @@
           (value-expr f closed-exprs nid))
         (= target-spec arg-spec)   (value-expr f closed-exprs nid)
         (= target-spec "vm.Value") (box-as-value f closed-exprs nid)
-        (= arg-spec "vm.Value")    (let [raw (value-expr f closed-exprs nid)]
-                                     (when raw (unbox-from-value target-spec raw)))
-        :else                      (box-as-value f closed-exprs nid)))))
+        :else                      nil))))
+
+(defn- recur-fn-stmts [f closed-exprs refs]
+  (let [rest-index (when (ir/fn-variadic? f) (dec (ir/fn-arity f)))]
+    (loop [i 0 lhs [] rhs []]
+      (if (= i (count refs))
+        ;; A recur can swap parameters. Read every argument before rebinding any slot.
+        (let [jump (gogen/goto-stmt "func_entry")]
+          (if (empty? lhs)
+            [jump]
+            [(gogen/multi-assign "=" lhs rhs) jump]))
+        (let [variadic-slot? (= i rest-index)
+              target (if variadic-slot?
+                       (gogen/ident (go-args-name "args0"))
+                       (gogen/ident (go-arg-name "a" i)))]
+          (when-let [expr (recur-fn-arg-expr f closed-exprs (nth refs i) i variadic-slot?)]
+            (if (same-ident? target expr)
+              (recur (inc i) lhs rhs)
+              (recur (inc i) (conj lhs target) (conj rhs expr)))))))))
 
 (defn- lower-terminator [f closed-exprs bid]
   (let [term (ir/block-term bid f)
@@ -1997,25 +2010,7 @@
             [(gogen/if-stmt nil cond-expr true-stmts false-stmts)])))
 
       (= op :recur-fn)
-      (let [tail-args refs
-            fixed-arity (if (ir/fn-variadic? f) (dec (ir/fn-arity f)) (ir/fn-arity f))
-            assigns (loop [i 0 remaining tail-args out []]
-                      (if (empty? remaining)
-                        out
-                        (let [nid            (first remaining)
-                              variadic-slot? (and (ir/fn-variadic? f) (= i fixed-arity))
-                              val-expr       (recur-fn-arg-expr f closed-exprs nid i variadic-slot?)
-                              lhs (if variadic-slot?
-                                    (gogen/ident (go-args-name "args0"))
-                                    (gogen/ident (go-arg-name "a" i)))]
-                          (if (nil? val-expr)
-                            nil
-                            (recur (inc i) (rest remaining)
-                                   (if (same-ident? lhs val-expr)
-                                     out
-                                     (conj out (gogen/assign "=" lhs val-expr))))))))]
-        (when assigns
-          (conj assigns (gogen/goto-stmt "func_entry"))))
+      (recur-fn-stmts f closed-exprs refs)
 
       :else nil)))
 
@@ -3529,9 +3524,8 @@
           :else (recur (rest blocks)))))))
 
 (defn- param-inferred-type [f i]
-  "Lattice type inferred for parameter i — for a recur-fn fn this IS the
-   loop-carried type, since typeinfer's fixpoint folds every recur back-edge arg
-   into the entry LoadArg. Priority: load-arg inst inference > explicit
+  "Lattice type inferred for parameter i at entry. A recur must supply a
+   compatible value for this slot. Priority: load-arg inst inference > explicit
    fn-arg-types metadata > :unknown. The single source of truth for a param's
    type, shared by params-for (the Go param decl `arg<i>`), arg-local-decls (its
    mutable recur-fn loop-local `a<i>`), and the recur-fn back-edge assignment —
@@ -3552,7 +3546,7 @@
 
 (defn- arg-local-decls [f]
   "For recur-fn fns, declare mutable locals (a0, a1, ...) that shadow the
-   immutable Go params, plus init assignments (a0 = arg0, ...). Each loop-local
+   immutable Go params, plus init assignments (a0 = arg0, ...). Each fixed slot
    takes its param's inferred Go type (param-go-spec), NOT a hardcoded vm.Value —
    so `a<i> = arg<i>` and the body's native uses of `a<i>` agree.
    Returns [var-decls assign-stmts]."
@@ -3561,13 +3555,16 @@
         fixed-arity (if variadic? (dec arity) arity)]
     (loop [i 0 decls [] assigns []]
       (if (>= i fixed-arity)
-        (let [final-decls decls
-              final-assigns assigns]
-          (if variadic?
-            [(conj final-decls (gogen/var-decl (go-args-name "args0") (gogen/type "[]vm.Value") nil))
-             (conj final-assigns
-                   (gogen/assign "=" (gogen/ident (go-args-name "args0")) (gogen/ident (go-args-name "args"))))]
-            [final-decls final-assigns]))
+        (if variadic?
+          ;; Go passes a slice at entry. Recur passes the rest binding as one value.
+          (let [sym  (go-args-name "args0")
+                slot (gogen/ident sym)
+                init (gogen/assign "=" slot (boxed-rest-args))]
+            [(conj decls (gogen/var-decl sym (gogen/type "vm.Value") nil))
+             (conj assigns init
+                   ;; A skipped self-assignment can be the only read of the rest slot.
+                   (gogen/assign "=" (gogen/ident "_") slot))])
+          [decls assigns])
         (let [sym (go-arg-name "a" i)
               arg-sym (go-arg-name "arg" i)]
           (recur (inc i)
@@ -3986,25 +3983,8 @@
           (when-let [inst-stmts (block-inst-stmts f closed-exprs bid)]
             (when-let [term (ir/block-term bid f)]
               (when (= :recur-fn (ir/op term f))
-                (let [tail-args (ir/refs term f)
-                      fixed-arity (if (ir/fn-variadic? f) (dec (ir/fn-arity f)) (ir/fn-arity f))
-                      assigns (loop [i 0 remaining tail-args out []]
-                                (if (empty? remaining)
-                                  out
-                                  (let [nid            (first remaining)
-                                        variadic-slot? (and (ir/fn-variadic? f) (= i fixed-arity))
-                                        val-expr       (recur-fn-arg-expr f closed-exprs nid i variadic-slot?)
-                                        lhs (if variadic-slot?
-                                              (gogen/ident (go-args-name "args0"))
-                                              (gogen/ident (go-arg-name "a" i)))]
-                                    (if (nil? val-expr)
-                                      nil
-                                      (recur (inc i) (rest remaining)
-                                             (if (same-ident? lhs val-expr)
-                                               out
-                                               (conj out (gogen/assign "=" lhs val-expr))))))))]
-                  (when assigns
-                    (vec (concat inst-stmts (conj assigns (gogen/goto-stmt "func_entry"))))))))))
+                (when-let [tail (recur-fn-stmts f closed-exprs (ir/refs term f))]
+                  (vec (concat inst-stmts tail)))))))
 
         :seq
         (let [[bid edge next-node] args]

@@ -65,6 +65,42 @@ func TestNativeEntryMatrix(t *testing.T) {
 			wantStdout: "42\n107\n42",
 		},
 		{
+			name: "recur permutes function arguments",
+			files: map[string]string{
+				"app.lg": `(ns app)
+(defn longer-first [a b]
+  (if (< (count a) (count b)) (recur b a) [a b]))
+(defn rotate [a b c n]
+  (if (zero? n) [a b c] (recur b c a (dec n))))
+(defn -main []
+  (println (longer-first [2] [3 4]))
+  (println (rotate 1 2 3 2)))`,
+			},
+			wantStdout: "[[3 4] [2]]\n[3 1 2]",
+		},
+		{
+			name: "recur widens a function argument",
+			files: map[string]string{
+				"app.lg": `(ns app)
+(defn scale [x n]
+  (if (< n 0) x (recur (* x 1.5) (dec n))))
+(defn shift [x y n]
+  (if (< n 0) x (recur y (+ x 0.5) (dec n))))
+(defn -main [] (println (scale 2 0) (scale 2 1) (shift 2 5 1)))`,
+			},
+			wantStdout: "3.0 4.5 2.5",
+		},
+		{
+			name: "recur rebinds the rest argument",
+			files: map[string]string{
+				"app.lg": `(ns app)
+(defn total [n & xs]
+  (if (< n 0) (apply + xs) (recur (dec n) (cons n xs))))
+(defn -main [] (println (total 3) (total 2 10)))`,
+			},
+			wantStdout: "6 13",
+		},
+		{
 			name: "public -main []",
 			files: map[string]string{
 				"app.lg": "(ns app)\n(defn -main [] (println \"PUB\"))\n",
