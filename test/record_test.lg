@@ -97,6 +97,8 @@
   (testing "metadata on records"
     (let [p (with-meta (->Point 1 2) {:tag :special})]
       (is (= {:tag :special} (meta p)))
+      (is (= {:tag :special} (meta (assoc p :x 3))))
+      (is (= {:tag :special} (meta (conj p [:z 4]))))
       (is (= 1 (:x p)))
       (is (= Point (type p))))))
 
