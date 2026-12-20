@@ -1,0 +1,14 @@
+(ns test.zz-conj-nil-test
+  (:require [test :refer :all]))
+
+(deftest conj-nil-onto-map-returns-map
+  (is (= {} (conj {} nil)))
+  (is (= {:a 1} (conj {:a 1} nil)))
+  (is (= {} (conj (sorted-map) nil)))
+  (is (= {:a 1 :b 2} (conj {:a 1} nil [:b 2])))
+  (is (= {} (into {} [nil]))))
+
+(deftest conj-non-entry-onto-map-still-throws
+  (is (= :caught (try (conj {} #{1}) (catch e :caught))))
+  (is (= :caught (try (conj {} "ab") (catch e :caught))))
+  (is (= :caught (try (conj {} [1 2 3]) (catch e :caught)))))
