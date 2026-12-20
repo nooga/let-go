@@ -1374,11 +1374,11 @@ func _adapt_CoreFindNs(vs []vm.Value) (vm.Value, error) {
 	return r, nil
 }
 
-func _adapt_CoreResolvef(vs []vm.Value) (vm.Value, error) {
+func _adapt_CoreResolveEC(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
 	if len(vs) < 0 {
 		return vm.NIL, fmt.Errorf("wrong number of args (%d), expected at least 0", len(vs))
 	}
-	r, err := CoreResolvef(vs...)
+	r, err := CoreResolveEC(ec, vs[0:]...)
 	if err != nil {
 		return vm.NIL, err
 	}
@@ -2970,7 +2970,7 @@ func RegisterGeneratedPrimitives() {
 			"re-seq":                   {GoIdent: "CoreReSeq", LgName: "re-seq", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
 			"require":                  {GoIdent: "CoreRequiref", LgName: "require", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
 			"find-ns":                  {GoIdent: "CoreFindNs", LgName: "find-ns", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
-			"resolve":                  {GoIdent: "CoreResolvef", LgName: "resolve", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
+			"resolve":                  {GoIdent: "CoreResolveEC", LgName: "resolve", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true, NeedsEC: true},
 			"all-ns":                   {GoIdent: "CoreAllNs", LgName: "all-ns", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
 			"the-ns":                   {GoIdent: "CoreTheNs", LgName: "the-ns", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
 			"ns-publics":               {GoIdent: "CoreNsPublics", LgName: "ns-publics", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
@@ -3346,8 +3346,7 @@ func RegisterGeneratedPrimitives() {
 		defGeneratedPrimitive(ns, "clojure.core", "require", fn122)
 		fn123, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) { return _adapt_CoreFindNs(vs) })
 		defGeneratedPrimitive(ns, "clojure.core", "find-ns", fn123)
-		fn124, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) { return _adapt_CoreResolvef(vs) })
-		defGeneratedPrimitive(ns, "clojure.core", "resolve", fn124)
+		defGeneratedPrimitive(ns, "clojure.core", "resolve", vm.NewCtxNativeFn("resolve", _adapt_CoreResolveEC))
 		fn125, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) { return _adapt_CoreAllNs(vs) })
 		defGeneratedPrimitive(ns, "clojure.core", "all-ns", fn125)
 		fn126, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) { return _adapt_CoreTheNs(vs) })

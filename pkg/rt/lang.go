@@ -7835,9 +7835,13 @@ func CoreFindNs(vs ...vm.Value) (vm.Value, error) {
 	return ns, nil
 }
 
+func CoreResolvef(vs ...vm.Value) (vm.Value, error) {
+	return CoreResolveEC(nil, vs...)
+}
+
 //lg:native
 //lg:name resolve
-func CoreResolvef(vs ...vm.Value) (vm.Value, error) {
+func CoreResolveEC(ec *vm.ExecContext, vs ...vm.Value) (vm.Value, error) {
 	if len(vs) != 1 {
 		return vm.NIL, fmt.Errorf("wrong number of arguments %d", len(vs))
 	}
@@ -7845,11 +7849,11 @@ func CoreResolvef(vs ...vm.Value) (vm.Value, error) {
 	if !ok {
 		return vm.NIL, fmt.Errorf("resolve expected Symbol")
 	}
-	cns := CurrentNS.Deref().(*vm.Namespace)
-	if v := cns.Lookup(sym); v != vm.NIL {
-		return v, nil
+	cns, ok := ec.Deref(CurrentNS).(*vm.Namespace)
+	if !ok || cns == nil {
+		return vm.NIL, fmt.Errorf("resolve expected *ns* to be a Namespace")
 	}
-	return vm.NIL, nil
+	return cns.Lookup(sym), nil
 }
 
 //lg:native

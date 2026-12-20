@@ -75,6 +75,23 @@ func TestLoadReturnsCompileErrorWithoutPrinting(t *testing.T) {
 	}
 }
 
+func TestLoadRestoresBoundNamespaceOnError(t *testing.T) {
+	ctx := compiler.NewCompiler(vm.NewConsts(), rt.CoreNS)
+	bound := rt.NS("bound-caller")
+	defer rt.RemoveNS("bound-caller")
+	defer rt.RemoveNS("broken-dep")
+	rt.CurrentNS.PushBinding(bound)
+	defer rt.CurrentNS.PopBinding()
+
+	src := "(ns broken-dep) (throw (ex-info \"broken\" {}))"
+	if _, err := NewNSResolver(ctx, nil).loadSource("broken-dep", strings.NewReader(src), false); err == nil {
+		t.Fatal("expected loading the dependency to fail")
+	}
+	if ctx.CurrentNS() != bound || rt.CurrentNS.Root() != rt.CoreNS {
+		t.Fatalf("after failed load: *ns* = %v, root = %v", ctx.CurrentNS(), rt.CurrentNS.Root())
+	}
+}
+
 func TestRequirePropagatesTaggedReaderRegistry(t *testing.T) {
 	const nsName = "pr770-registry-dep"
 	dir := t.TempDir()
