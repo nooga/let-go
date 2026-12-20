@@ -841,7 +841,11 @@ func NumNeg(a Value) (Value, error) {
 	a = normalizeFloat32(a)
 	switch av := a.(type) {
 	case Int:
-		return MakeInt64(-int64(av)), nil
+		neg, overflow := negIntChecked(int64(av))
+		if overflow {
+			return NIL, fmt.Errorf("integer overflow")
+		}
+		return MakeInt64(neg), nil
 	case Float:
 		return Float(-float64(av)), nil
 	case *BigInt:

@@ -130,6 +130,11 @@
     (is (not (> 3 1 2)))))
 
 (deftest checked-int-arithmetic
+  (testing "checked unary minus"
+    (is (thrown-with-msg? Exception #"integer overflow" (- Long/MIN_VALUE)))
+    (is (thrown-with-msg? Exception #"integer overflow" (apply - [Long/MIN_VALUE])))
+    (is (= [1 0 -1] (mapv - [-1 0 1]))))
+
   (testing "integer overflow throws"
     (let [max-int 9223372036854775807
           min-int -9223372036854775808]

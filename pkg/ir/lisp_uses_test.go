@@ -23,3 +23,11 @@ func TestUsesCountWordBoundaries(t *testing.T) {
 		t.Fatalf("use counts = %v, want %s", got, want)
 	}
 }
+
+func TestUsesFirstSignBit(t *testing.T) {
+	ensureLoader()
+	got := runLispExpr(t, "(ir/uses-first [0 (bit-shift-left 1 63)])")
+	if got != vm.Int(127) {
+		t.Fatalf("first use = %v, want 127", got)
+	}
+}
