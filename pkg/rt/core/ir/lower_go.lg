@@ -1503,6 +1503,12 @@
                        (cond (nil? rhs-const) (gogen/call (gogen/ident "uint64") [r])
                              (neg? rhs-const) (gogen/int-lit 64)
                              :else r))
+                     ;; Go may fuse x*y+z on float64 into one multiply-add
+                     ;; (arm64 does, even across statements), rounding once
+                     ;; where the VM rounds twice. An explicit conversion
+                     ;; rounds the product and forbids the fusion (#1182).
+                     (and (= op :mul) (or (= "float64" s0) (= "float64" s1)))
+                     (float64-cast (gogen/binary op-str l r))
                      :else
                      (gogen/binary op-str l r))]
     (if (and (comparison-op? op-str) (= "vm.Value" result-spec))
