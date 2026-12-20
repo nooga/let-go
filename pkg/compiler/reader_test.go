@@ -87,7 +87,7 @@ func TestReaderOctalLiterals(t *testing.T) {
 		assert.NotNil(t, o, p)
 	}
 
-	for _, p := range []string{"08", "018", "-08", "-018", "+08", "019"} {
+	for _, p := range []string{"08", "018", "-08", "-018", "+08", "019", "09N", "018N", "-08N", "+09n"} {
 		r := NewLispReader(strings.NewReader(p), "<reader>")
 		_, err := r.Read()
 		if assert.Error(t, err, p) {

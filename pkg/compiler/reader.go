@@ -639,6 +639,23 @@ fail:
 	return vm.NIL, NewReaderError(r, fmt.Sprintf("invalid char constant \\%s", toks))
 }
 
+// leadingZeroOctalDigits returns the digits of s (after an optional sign)
+// when s is an all-digit integer literal with a leading zero and at least
+// one more digit.
+func leadingZeroOctalDigits(s string) (string, bool) {
+	if len(s) > 0 && (s[0] == '+' || s[0] == '-') {
+		s = s[1:]
+	}
+	if len(s) > 1 && s[0] == '0' && strings.Trim(s, "0123456789") == "" {
+		return s, true
+	}
+	return "", false
+}
+
+func hasInvalidOctalDigit(digits string) bool {
+	return strings.Trim(digits[1:], "01234567") != ""
+}
+
 func readNumber(r *LispReader, ru rune) (vm.Value, error) {
 	s := strings.Builder{}
 	s.WriteRune(ru)
@@ -662,6 +679,9 @@ func readNumber(r *LispReader, ru rune) (vm.Value, error) {
 	// Check for explicit BigInt suffix: 123N
 	if len(sn) > 1 && (sn[len(sn)-1] == 'N' || sn[len(sn)-1] == 'n') {
 		numStr := sn[:len(sn)-1]
+		if digits, ok := leadingZeroOctalDigits(numStr); ok && hasInvalidOctalDigit(digits) {
+			return vm.NIL, NewReaderError(r, fmt.Sprintf("invalid number: %s", sn))
+		}
 		if bi, ok := vm.NewBigIntFromString(numStr); ok {
 			r.closeToken(TokenNumber)
 			return bi, nil
@@ -701,12 +721,8 @@ func readNumber(r *LispReader, ru rune) (vm.Value, error) {
 	// Octal literal: 0377. Leading-zero integer literals are octal, so
 	// digits outside 0-7 (08, 018) are reader errors instead of silently
 	// falling through to decimal parsing.
-	digits := numStr
-	if len(digits) > 0 && digits[0] == '+' {
-		digits = digits[1:]
-	}
-	if len(digits) > 1 && digits[0] == '0' && strings.Trim(digits, "0123456789") == "" {
-		if strings.Trim(digits[1:], "01234567") != "" {
+	if digits, ok := leadingZeroOctalDigits(numStr); ok {
+		if hasInvalidOctalDigit(digits) {
 			return vm.NIL, NewReaderError(r, fmt.Sprintf("invalid number: %s", sn))
 		}
 		if i, err := strconv.ParseInt(digits[1:], 8, 64); err == nil {
