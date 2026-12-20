@@ -11,7 +11,7 @@ require (
 	github.com/go-gl/glfw/v3.3/glfw v0.0.0-20260823155953-d41da22a9587
 	github.com/hajimehoshi/ebiten/v2 v2.10.2
 	github.com/hashicorp/go-uuid v1.0.3
-	github.com/mparrett/go-mic v0.1.1
+	github.com/mparrett/go-mic v0.1.2
 	github.com/stretchr/testify v1.12.1
 	github.com/zeebo/bencode v1.0.0
 	github.com/zeebo/xxh3 v1.1.0
