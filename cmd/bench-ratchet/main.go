@@ -62,6 +62,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -172,6 +173,57 @@ func (r Result) FullName() string {
 	return r.Package + "." + r.Name
 }
 
+func parseMode(flags *flag.FlagSet, args []string) (string, error) {
+	// Remove the first positional mode so FlagSet can parse both sides of
+	// it. Leave an explicit "--" and its trailing arguments for FlagSet.
+	var mode string
+	hasMode := false
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		if len(arg) < 2 || arg[0] != '-' {
+			mode, hasMode = arg, true
+			args = slices.Concat(args[:i], args[i+1:])
+			break
+		}
+		name, _, attached := strings.Cut(strings.TrimPrefix(arg[1:], "-"), "=")
+		f := flags.Lookup(name)
+		if f == nil {
+			break // FlagSet handles unknown flags and implicit help.
+		}
+		if attached {
+			continue
+		}
+		if boolean, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && boolean.IsBoolFlag() {
+			continue
+		}
+		i++ // A non-boolean flag consumes the next argument as its value.
+	}
+
+	if err := flags.Parse(args); err != nil {
+		return "", err
+	}
+	rest := flags.Args()
+	if !hasMode && len(rest) > 0 {
+		mode, hasMode = rest[0], true
+		rest = rest[1:]
+	}
+	if len(rest) > 0 {
+		return "", fmt.Errorf("unexpected argument %q", rest[0])
+	}
+	if !hasMode {
+		mode = "check"
+	}
+	switch mode {
+	case "check", "update", "show", "capture", "aggregate", "snapshot", "machine-key", "seed-baseline":
+		return mode, nil
+	default:
+		return "", fmt.Errorf("unknown mode %q (want check / update / show / capture / aggregate / snapshot / machine-key / seed-baseline)", mode)
+	}
+}
+
 func main() {
 	var (
 		baselinePath     = flag.String("baseline", defaultBaselinePath, "baseline JSON path")
@@ -199,7 +251,10 @@ func main() {
 		seedArch         = flag.String("seed-arch", defaultSeedArch, "seed-baseline only: architecture to seed from (#651: amd64-only initial seed).")
 		seedMinWindow    = flag.Int("seed-min-window", defaultSeedMinWindow, "seed-baseline only: skip a machine key with fewer snapshots than this. A tier seeded from one or two runs has no window to disagree with, so every floor is a single observation.")
 	)
-	flag.Parse()
+	mode, err := parseMode(flag.CommandLine, os.Args[1:])
+	if err != nil {
+		die("%v", err)
+	}
 
 	// Wasm mode: resolve the exec shim and pin the reported machine to js/wasm.
 	// The benchmark bundle xsofy ships runs the bytecode interpreter, so drop the
@@ -211,16 +266,6 @@ func main() {
 		}
 		wasmExec = shim
 		*tags = ""
-	}
-
-	mode := "check"
-	if flag.NArg() > 0 {
-		mode = flag.Arg(0)
-	}
-	switch mode {
-	case "check", "update", "show", "capture", "aggregate", "snapshot", "machine-key", "seed-baseline":
-	default:
-		die("unknown mode %q (want check / update / show / capture / aggregate / snapshot / machine-key / seed-baseline)", mode)
 	}
 
 	// machine-key: print the canonical machine token ("<arch>-<cpumodel>",
