@@ -272,6 +272,7 @@ func installAudioNS() {
 		return vm.Boolean(a.Enabled()), nil
 	})
 
+	installAudioInputFns(ns)
 	RegisterNS(ns)
 }
 

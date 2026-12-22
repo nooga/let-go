@@ -87,6 +87,12 @@ jobs:
       - name: Build
         run: go build -v ./...
 
+      # The audio backends build only with -tags audio_oto, which no other step
+      # sets. Cross-building for darwin compiles the native capture backend
+      # (pkg/audio/mic_in.go over go-mic) without cgo or system audio headers.
+      - name: Build audio backends (audio_oto, darwin)
+        run: GOOS=darwin CGO_ENABLED=0 go build -tags audio_oto ./...
+
       # The gold differential tests (test/e2e/gold_dynvar_test.go) are clojure-free by
       # default: they run each script under let-go and compare to the committed
       # test/gold/*.out goldens. Re-deriving those goldens from a LIVE Clojure is
