@@ -202,6 +202,13 @@ func adjustGoOverrideLoad(nsName string, delta int) {
 			next[k] = v
 		}
 	}
+	// An outermost load starts with no claims: a load that failed before its
+	// ApplyGoOverrides must not leave its claims to a retry (defRootOverride).
+	if delta > 0 && next[nsName] == 0 {
+		goOverrideClaimsMu.Lock()
+		delete(goOverrideClaims, nsName)
+		goOverrideClaimsMu.Unlock()
+	}
 	if next[nsName] += delta; next[nsName] <= 0 {
 		delete(next, nsName)
 	}
@@ -234,13 +241,51 @@ func publishPendingGoOverrides() {
 	armedGoOverrides.Store(&snap)
 }
 
+// goOverrideClaims records, by namespace and name, the overrides
+// defRootOverride bound during the namespace's current load, so that each is
+// bound once and ApplyGoOverrides can tell whether the namespace reassigned
+// the var afterwards. Cleared when an outermost load of the namespace begins
+// and when ApplyGoOverrides drains it.
+var (
+	goOverrideClaimsMu sync.Mutex
+	goOverrideClaims   = map[string]map[string]bool{}
+)
+
+// claimGoOverride marks nsName/name as bound in this load and reports whether
+// it was unclaimed until now.
+func claimGoOverride(nsName, name string) bool {
+	goOverrideClaimsMu.Lock()
+	defer goOverrideClaimsMu.Unlock()
+	claims := goOverrideClaims[nsName]
+	if claims == nil {
+		claims = map[string]bool{}
+		goOverrideClaims[nsName] = claims
+	}
+	if claims[name] {
+		return false
+	}
+	claims[name] = true
+	return true
+}
+
+// takeGoOverrideClaims removes and returns nsName's claims.
+func takeGoOverrideClaims(nsName string) map[string]bool {
+	goOverrideClaimsMu.Lock()
+	defer goOverrideClaimsMu.Unlock()
+	claims := goOverrideClaims[nsName]
+	delete(goOverrideClaims, nsName)
+	return claims
+}
+
 // defRootOverride is vm.DefRootHook. While v's namespace is loading
 // (BeginGoOverrideLoad) and its override is still pending, that is, before
-// the namespace's first load has drained it, the def is the namespace's own:
-// a compiled fn stored into the var is kept as the override's fallback, and
-// the native fn is stored instead. Any other def, such as a REPL
-// redefinition or alter-var-root, binds what it is given, as does anything
-// that is not a compiled fn.
+// the namespace's first load has drained it, the first compiled fn stored
+// into the var is the namespace's own def: it is kept as the override's
+// fallback, and the native fn is stored instead. def and set! both write
+// through OP_SET_VAR, so a later write of the same name in that load, such as
+// (set! greet (fn ...)) after (defn greet ...), binds what it is given, as on
+// the VM. So does any other write, such as a REPL redefinition or
+// alter-var-root, and anything that is not a compiled fn.
 func defRootOverride(v *vm.Var, val vm.Value) vm.Value {
 	armed := armedGoOverrides.Load()
 	if armed == nil {
@@ -259,6 +304,9 @@ func defRootOverride(v *vm.Var, val vm.Value) vm.Value {
 	default:
 		return val
 	}
+	if !claimGoOverride(v.NS(), v.VarName()) {
+		return val
+	}
 	recordGoOverrideFallback(v.NS(), v.VarName(), val)
 	if nf, ok := fn.(*vm.NativeFn); ok {
 		nf.SetName(v.VarName())
@@ -273,8 +321,18 @@ func ApplyGoOverrides(ns *vm.Namespace) {
 	if ns == nil {
 		return
 	}
+	claims := takeGoOverrideClaims(ns.Name())
 	if defs := pendingGoOverrides[ns.Name()]; defs != nil {
 		for name, fn := range defs {
+			// The load bound fn at its def and something in the namespace
+			// then assigned the var again: keep that value, as the VM does,
+			// and leave the name out of installedGoOverrides so a reload
+			// does not put the override back over it either.
+			if claims[name] {
+				if v := ns.LookupLocal(vm.Symbol(name)); v != nil && v.Deref() != fn {
+					continue
+				}
+			}
 			installGoOverride(ns, name, fn)
 		}
 		delete(pendingGoOverrides, ns.Name())

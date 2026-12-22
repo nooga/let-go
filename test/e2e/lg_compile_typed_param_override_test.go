@@ -24,6 +24,10 @@ import (
 // It also pins the first cause: a fn captured while its namespace loads (the
 // table def in tpo.kern) is the var's native fn, identical? to it as on the
 // VM, and a captured typed fn still falls back for an argument it rejects.
+// A set! of an overridden fn later in its namespace's load (shout) takes
+// effect for the rest of the load and stays on the var after it, as on the
+// VM. The call after the load goes through the var: a lowered caller calls a
+// lowered fn directly, whatever the var holds.
 func TestLgCompileCommandTypedParamOverride(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds lg and a native Go binary")
@@ -50,6 +54,9 @@ func TestLgCompileCommandTypedParamOverride(t *testing.T) {
 (defn pick [^doubles a i] (aget a i))
 (defn mix5 [^double a ^double b ^double c ^double d ^double e] (+ a b c d e))
 (def table {:sumd sumd :half half :greet greet})
+(defn shout [^String s] (str "hi " s))
+(set! shout (fn [s] (str "replacement " s)))
+(def observed (shout "load"))
 `), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +88,8 @@ func TestLgCompileCommandTypedParamOverride(t *testing.T) {
              (identical? (:greet k/table) k/greet)
              (every? (fn [f] (clojure.string/includes? (str f) "native-fn")) (vals k/table)))
     (show "captured-sumd" (:sumd k/table) (long-array [1 2 3]))
-    (show "captured-greet" (:greet k/table) 7)))
+    (show "captured-greet" (:greet k/table) 7)
+    (println "set!" k/observed (#'k/shout "x"))))
 `), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +127,8 @@ func TestLgCompileCommandTypedParamOverride(t *testing.T) {
 		"mix5 15.0\n" +
 		"captured true true true true\n" +
 		"captured-sumd 6.0\n" +
-		"captured-greet \"hi 7\"\n"
+		"captured-greet \"hi 7\"\n" +
+		"set! replacement load replacement x\n"
 	if string(stdout) != want {
 		t.Fatalf("stdout:\n%s\nwant:\n%s\nstderr=%q", stdout, want, stderr)
 	}
