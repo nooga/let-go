@@ -1794,7 +1794,7 @@ func lookupHostMethod(t vm.ValueType, name vm.Symbol) (vm.Fn, bool) {
 	return nil, false
 }
 
-func invokeMethodFallback(rec vm.Value, name vm.Symbol, args []vm.Value, originalErr error) (vm.Value, error) {
+func invokeMethodFallback(ec *vm.ExecContext, rec vm.Value, name vm.Symbol, args []vm.Value, originalErr error) (vm.Value, error) {
 	// Explicit host-method registrations win over the generic name→fn fallbacks
 	// below (so e.g. a registered `.pop` is not shadowed by core `pop`).
 	if rec != nil {
@@ -1852,7 +1852,7 @@ func invokeMethodFallback(rec vm.Value, name vm.Symbol, args []vm.Value, origina
 			}
 		}
 	}
-	if v := CurrentNS.Deref().(*vm.Namespace).Lookup(name); v != vm.NIL {
+	if v := ec.Deref(CurrentNS).(*vm.Namespace).Lookup(name); v != vm.NIL {
 		if methodVar, ok := v.(*vm.Var); ok {
 			if fn, ok := methodVar.Deref().(vm.Fn); ok {
 				return fn.Invoke(append([]vm.Value{rec}, args...))
@@ -4556,7 +4556,7 @@ func installLangNS() {
 			// unexpanded, which is exactly what stalled expand-all in the IR
 			// pipeline. Fall back to the global alias map / direct ns name.
 			var rns *vm.Namespace
-			if cur, ok := CurrentNS.Deref().(*vm.Namespace); ok && cur != nil {
+			if cur, ok := ec.Deref(CurrentNS).(*vm.Namespace); ok && cur != nil {
 				rns = cur.ResolveAlias(vm.Symbol(parts[0]))
 			}
 			if rns == nil {
@@ -4576,7 +4576,7 @@ func installLangNS() {
 			// back to clojure.core directly so core macros still expand when *ns*
 			// doesn't refer core (e.g. during bootstrap). The IsMacro gate below
 			// keeps non-macro vars (a plain `(def x 5)`) untouched, as in Clojure.
-			if cur, ok := CurrentNS.Deref().(*vm.Namespace); ok && cur != nil {
+			if cur, ok := ec.Deref(CurrentNS).(*vm.Namespace); ok && cur != nil {
 				if v := cur.Lookup(vm.Symbol(symStr)); v != vm.NIL {
 					resolved, _ = v.(*vm.Var)
 				}
@@ -6220,8 +6220,8 @@ func CoreCount(vs ...vm.Value) (vm.Value, error) {
 
 //lg:native
 //lg:name exclude-in-current-ns
-func CoreExcludeInCurrentNs(vs ...vm.Value) (vm.Value, error) {
-	cns := CurrentNS.Deref().(*vm.Namespace)
+func CoreExcludeInCurrentNs(ec *vm.ExecContext, vs ...vm.Value) (vm.Value, error) {
+	cns := ec.Deref(CurrentNS).(*vm.Namespace)
 	for _, v := range vs {
 		sym, ok := v.(vm.Symbol)
 		if !ok {
@@ -6234,11 +6234,11 @@ func CoreExcludeInCurrentNs(vs ...vm.Value) (vm.Value, error) {
 
 //lg:native
 //lg:name use
-func CoreUse(vs ...vm.Value) (vm.Value, error) {
+func CoreUse(ec *vm.ExecContext, vs ...vm.Value) (vm.Value, error) {
 	if len(vs) < 1 {
 		return vm.NIL, fmt.Errorf("wrong number of arguments %d", len(vs))
 	}
-	cns := CurrentNS.Deref().(*vm.Namespace)
+	cns := ec.Deref(CurrentNS).(*vm.Namespace)
 	for i := range vs {
 		s, ok := vs[i].(vm.Symbol)
 		if !ok {
@@ -6251,7 +6251,7 @@ func CoreUse(vs ...vm.Value) (vm.Value, error) {
 
 //lg:native
 //lg:name alias
-func CoreAliasf(vs ...vm.Value) (vm.Value, error) {
+func CoreAliasf(ec *vm.ExecContext, vs ...vm.Value) (vm.Value, error) {
 	if len(vs) != 2 {
 		return vm.NIL, fmt.Errorf("wrong number of arguments %d", len(vs))
 	}
@@ -6263,7 +6263,7 @@ func CoreAliasf(vs ...vm.Value) (vm.Value, error) {
 	if !ok {
 		return vm.NIL, fmt.Errorf("alias expected Symbol")
 	}
-	cns := CurrentNS.Deref().(*vm.Namespace)
+	cns := ec.Deref(CurrentNS).(*vm.Namespace)
 	target := NS(string(nsSym))
 	cns.Alias(al, target)
 	return vm.NIL, nil
@@ -6271,7 +6271,7 @@ func CoreAliasf(vs ...vm.Value) (vm.Value, error) {
 
 //lg:native
 //lg:name refer-list
-func CoreReferList(vs ...vm.Value) (vm.Value, error) {
+func CoreReferList(ec *vm.ExecContext, vs ...vm.Value) (vm.Value, error) {
 	if len(vs) != 2 {
 		return vm.NIL, fmt.Errorf("wrong number of arguments %d", len(vs))
 	}
@@ -6289,7 +6289,7 @@ func CoreReferList(vs ...vm.Value) (vm.Value, error) {
 			syms = append(syms, s)
 		}
 	}
-	cns := CurrentNS.Deref().(*vm.Namespace)
+	cns := ec.Deref(CurrentNS).(*vm.Namespace)
 	target := NS(string(nsSym))
 
 	vmSyms := make([]vm.Symbol, len(syms))
@@ -6300,7 +6300,7 @@ func CoreReferList(vs ...vm.Value) (vm.Value, error) {
 
 //lg:native
 //lg:name .
-func CoreMethodInvoke(vs ...vm.Value) (vm.Value, error) {
+func CoreMethodInvoke(ec *vm.ExecContext, vs ...vm.Value) (vm.Value, error) {
 	if len(vs) < 2 {
 		return vm.NIL, fmt.Errorf("wrong number of arguments %d", len(vs))
 	}
@@ -6310,7 +6310,7 @@ func CoreMethodInvoke(vs ...vm.Value) (vm.Value, error) {
 	}
 	rec, ok := vs[0].(vm.Receiver)
 	if !ok {
-		return invokeMethodFallback(vs[0], name, vs[2:], fmt.Errorf("method-invoke expected Receiver"))
+		return invokeMethodFallback(ec, vs[0], name, vs[2:], fmt.Errorf("method-invoke expected Receiver"))
 	}
 	result, err := rec.InvokeMethod(name, vs[2:])
 	if err == nil {
@@ -6325,7 +6325,7 @@ func CoreMethodInvoke(vs ...vm.Value) (vm.Value, error) {
 	if shim, ok := rec.(vm.HostShim); ok {
 		return invokeShimFallback(shim, name, vs[2:])
 	}
-	return invokeMethodFallback(rec, name, vs[2:], err)
+	return invokeMethodFallback(ec, rec, name, vs[2:], err)
 }
 
 // invokeShimFallback finishes a call a HostShim did not handle. Explicit
@@ -6968,11 +6968,11 @@ func CoreRepeat(vs ...vm.Value) (vm.Value, error) {
 
 //lg:native
 //lg:name refer
-func CoreRefer(vs ...vm.Value) (vm.Value, error) {
+func CoreRefer(ec *vm.ExecContext, vs ...vm.Value) (vm.Value, error) {
 	if len(vs) < 2 || len(vs) > 3 {
 		return vm.NIL, fmt.Errorf("wrong number of arguments %d", len(vs))
 	}
-	cns := CurrentNS.Deref().(*vm.Namespace)
+	cns := ec.Deref(CurrentNS).(*vm.Namespace)
 	s, ok := vs[0].(vm.Symbol)
 	if !ok {
 		return vm.NIL, fmt.Errorf("refer expected Symbol")
@@ -7746,8 +7746,8 @@ func CoreReSeq(vs ...vm.Value) (vm.Value, error) {
 
 //lg:native
 //lg:name require
-func CoreRequiref(vs ...vm.Value) (vm.Value, error) {
-	cns := CurrentNS.Deref().(*vm.Namespace)
+func CoreRequiref(ec *vm.ExecContext, vs ...vm.Value) (vm.Value, error) {
+	cns := ec.Deref(CurrentNS).(*vm.Namespace)
 	for _, v := range vs {
 		switch arg := v.(type) {
 		case vm.Symbol:
@@ -7835,13 +7835,9 @@ func CoreFindNs(vs ...vm.Value) (vm.Value, error) {
 	return ns, nil
 }
 
-func CoreResolvef(vs ...vm.Value) (vm.Value, error) {
-	return CoreResolveEC(nil, vs...)
-}
-
 //lg:native
 //lg:name resolve
-func CoreResolveEC(ec *vm.ExecContext, vs ...vm.Value) (vm.Value, error) {
+func CoreResolvef(ec *vm.ExecContext, vs ...vm.Value) (vm.Value, error) {
 	if len(vs) != 1 {
 		return vm.NIL, fmt.Errorf("wrong number of arguments %d", len(vs))
 	}

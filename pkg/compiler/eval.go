@@ -327,6 +327,7 @@ func postCoreInit() {
 			return vm.NIL, fmt.Errorf("read-string: expected String, got %T", vs[0])
 		}
 		reader := newDataReaderWithResolvers(strings.NewReader(string(s)), "<read-string>", taggedReadersFromExecContext(ec), execContextDataReaderResolver(ec))
+		reader.execContext = ec
 		return reader.ReadSkipNoValue()
 	})
 	coreNS := rt.NS(rt.NameCoreNS)
@@ -394,6 +395,7 @@ func postCoreInit() {
 			return vm.NIL, fmt.Errorf("read-all-string: expected String, got %T", vs[0])
 		}
 		reader := newDataReaderWithResolvers(strings.NewReader(string(s)), "<read-all-string>", taggedReadersFromExecContext(ec), execContextDataReaderResolver(ec))
+		reader.execContext = ec
 		return readAllForms(reader)
 	})
 	rasVar := coreNS.LookupOrAdd(vm.Symbol("read-all-string"))
@@ -413,6 +415,7 @@ func postCoreInit() {
 			return vm.NIL, fmt.Errorf("read-code-string: expected String, got %T", vs[0])
 		}
 		reader := newLispReaderWithResolvers(strings.NewReader(string(s)), "<read-code-string>", taggedReadersFromExecContext(ec), execContextDataReaderResolver(ec))
+		reader.execContext = ec
 		return reader.ReadSkipNoValue()
 	})
 	coreNS.LookupOrAdd(vm.Symbol("read-code-string")).(*vm.Var).SetRoot(readCodeStringFn)
@@ -425,6 +428,7 @@ func postCoreInit() {
 			return vm.NIL, fmt.Errorf("read-all-code-string: expected String, got %T", vs[0])
 		}
 		reader := newLispReaderWithResolvers(strings.NewReader(string(s)), "<read-all-code-string>", taggedReadersFromExecContext(ec), execContextDataReaderResolver(ec))
+		reader.execContext = ec
 		return readAllForms(reader)
 	})
 	coreNS.LookupOrAdd(vm.Symbol("read-all-code-string")).(*vm.Var).SetRoot(readAllCodeStringFn)
@@ -481,7 +485,7 @@ func postCoreInit() {
 		c.source = "<eval>"
 		c.chunk = vm.NewCodeChunk(c.consts)
 		c.resetSP()
-		if err := c.compileForm(vs[0]); err != nil {
+		if err := c.compileTopForm(vs[0]); err != nil {
 			return vm.NIL, err
 		}
 		c.chunk.SetMaxStack(c.spMax)

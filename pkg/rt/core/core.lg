@@ -1099,9 +1099,9 @@
         ;; returns a non-chunk (an error String) on failure and chunk->fn then
         ;; throws; the try captures both that and any pipeline error.
         (or (try
-              (let [_          (intern (deref #'*ns*) name)
+              (let [_          (intern *ns* name)
                     whole-form (apply list 'defn name forms)
-                    result     (cf-var whole-form (deref #'*ns*))]
+                    result     (cf-var whole-form *ns*)]
                 (if single?
                   ;; Single-arity: result is a lowered chunk
                   (list 'def def-name (chunk->fn arity variadic? result))

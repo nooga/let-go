@@ -55,6 +55,7 @@ type LispReader struct {
 	r                  *bufio.Reader
 	taggedReaders      *TaggedReaderRegistry
 	dataReaderResolver taggedDataReaderResolver
+	execContext        *vm.ExecContext // resolves *ns*; nil is the root
 
 	Tokens     []Token
 	tokenizing bool
@@ -361,7 +362,7 @@ func interpretToken(r *LispReader, t vm.Value) (vm.Value, error) {
 					return vm.NIL, NewReaderError(r, fmt.Sprintf("invalid token: %s", ss))
 				}
 				// Look up alias in current namespace
-				cns := rt.CurrentNS.Deref().(*vm.Namespace)
+				cns := r.execContext.Deref(rt.CurrentNS).(*vm.Namespace)
 				resolved := cns.ResolveAlias(vm.Symbol(alias))
 				if resolved == nil {
 					return vm.NIL, NewReaderError(r, fmt.Sprintf("invalid token: %s, namespace alias %s not found", ss, alias))
@@ -372,7 +373,7 @@ func interpretToken(r *LispReader, t vm.Value) (vm.Value, error) {
 				if hasInvalidKeywordColon(onom) {
 					return vm.NIL, NewReaderError(r, fmt.Sprintf("invalid token: %s", ss))
 				}
-				nom = rt.CurrentNS.Deref().(*vm.Namespace).Name() + "/" + onom
+				nom = r.execContext.Deref(rt.CurrentNS).(*vm.Namespace).Name() + "/" + onom
 			}
 		}
 		if hasInvalidKeywordColon(nom) {
@@ -1071,7 +1072,7 @@ func syntaxQuote(r *LispReader, form vm.Value, env *gensymEnv) (vm.Value, error)
 		// e.g., `helper where helper is defined in current ns => (quote current-ns/helper)
 		// Skip with-meta which is reader-generated for metadata and must remain unqualified
 		if ns == vm.NIL && sform != "with-meta" {
-			cns := rt.CurrentNS.Deref().(*vm.Namespace)
+			cns := r.execContext.Deref(rt.CurrentNS).(*vm.Namespace)
 			// Only qualify if symbol is defined in current namespace's local registry
 			if cns.LookupLocal(sform) != nil {
 				qualified := vm.Symbol(cns.Name() + "/" + string(sform))

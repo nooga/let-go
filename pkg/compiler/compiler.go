@@ -18,15 +18,20 @@ import (
 )
 
 // invokeMacro runs a macro expander with core/*macro-form* bound to the
-// call form, which defmacro exposes as &form. The binding is pushed on the
-// root binding stack (package-level Var API) because the compiler has no
-// ExecContext of its own; expansion is synchronous so push/pop pair here.
-func invokeMacro(macroVar *vm.Var, callForm vm.Value, args []vm.Value) (vm.Value, error) {
-	if mf := macroFormVar(); mf != nil {
-		mf.PushBinding(callForm)
-		defer mf.PopBinding()
+// call form, which defmacro exposes as &form. The expander sees the root's
+// bindings, except that *ns* is the namespace being compiled. Expansion is
+// synchronous so push/pop pair here.
+func (c *Context) invokeMacro(macroVar *vm.Var, callForm vm.Value, args []vm.Value) (vm.Value, error) {
+	ec := vm.RootExecContext
+	if c.bindsNS() {
+		ec = ec.Child()
+		ec.PushBinding(rt.CurrentNS, c.CurrentNS())
 	}
-	return macroVar.Deref().(vm.Fn).Invoke(args)
+	if mf := macroFormVar(); mf != nil {
+		ec.PushBinding(mf, callForm)
+		defer ec.PopBinding(mf)
+	}
+	return ec.Invoke(macroVar.Deref().(vm.Fn), args)
 }
 
 var macroFormVarCache *vm.Var
@@ -91,6 +96,7 @@ func NewCompiler(consts *vm.Consts, ns *vm.Namespace) *Context {
 		closedOvers:        map[vm.Symbol]*closureCell{},
 		debug:              false,
 		dataReaderResolver: rootDataReaderResolver,
+		execContext:        vm.RootExecContext,
 	}
 }
 
@@ -145,7 +151,7 @@ func (c *Context) ChildForLoad(ns *vm.Namespace) *Context {
 	child.debug = c.debug
 	child.taggedReaders = c.taggedReaders
 	child.dataReaderResolver = c.dataReaderResolver
-	child.execContext = c.execContext
+	child.execContext = c.evaluationExecContext()
 	return child
 }
 
@@ -171,12 +177,14 @@ func (c *Context) setExecContext(ec *vm.ExecContext) *Context {
 	return c
 }
 
+// bindsNS reports whether the compiled code runs on a context, such as a
+// future's, that binds *ns* apart from the root.
+func (c *Context) bindsNS() bool {
+	return c.execContext != vm.RootExecContext && c.execContext.HasBinding(rt.CurrentNS)
+}
+
 func (c *Context) evaluationExecContext() *vm.ExecContext {
-	ec := c.execContext
-	if ec == nil {
-		ec = vm.RootExecContext
-	}
-	return execContextWithTaggedReaders(ec, c.taggedReaders)
+	return execContextWithTaggedReaders(c.execContext, c.taggedReaders)
 }
 
 // EvaluationExecContext returns the execution context configured for compiled
@@ -190,10 +198,13 @@ func (c *Context) Consts() *vm.Consts {
 }
 
 func (c *Context) CurrentNS() *vm.Namespace {
-	return rt.CurrentNS.Deref().(*vm.Namespace)
+	return c.execContext.Deref(rt.CurrentNS).(*vm.Namespace)
 }
 
 func (c *Context) SetCurrentNS(ns *vm.Namespace) {
+	if c.bindsNS() {
+		c.execContext.SetBinding(rt.CurrentNS, ns)
+	}
 	rt.CurrentNS.SetRoot(ns)
 }
 
@@ -237,6 +248,13 @@ type entryFrameCall struct {
 }
 
 func (c *Context) compileMultiple(reader io.Reader, entry *entryFrameCall) (compiled *vm.CodeChunk, result vm.Value, err error) {
+	if ec := c.evaluationExecContext(); ec != c.execContext {
+		// Tagged readers give the code a context of its own. Compile on it too,
+		// in a copy, because a loader on another goroutine may be using c.
+		own := *c
+		own.execContext = ec
+		return own.compileMultiple(reader, entry)
+	}
 	defer vm.RecoverPanic(&err)
 	// Buffer source for error display
 	srcBytes, err := io.ReadAll(reader)
@@ -246,6 +264,7 @@ func (c *Context) compileMultiple(reader io.Reader, entry *entryFrameCall) (comp
 	src := string(srcBytes)
 	vm.SourceRegistry.Register(c.source, src)
 	r := newLispReaderWithResolvers(strings.NewReader(src), c.source, c.taggedReaders, c.dataReaderResolver)
+	r.execContext = c.execContext
 	chunk := vm.NewCodeChunk(c.consts)
 	ec := c.evaluationExecContext()
 	result = vm.NIL
@@ -277,7 +296,7 @@ func (c *Context) compileMultiple(reader io.Reader, entry *entryFrameCall) (comp
 		formchunk := vm.NewCodeChunk(c.consts)
 		c.chunk = formchunk
 		c.resetSP()
-		err := c.compileForm(o)
+		err := c.compileTopForm(o)
 		c.chunk.SetMaxStack(c.spMax)
 		if err != nil {
 			return err
@@ -341,6 +360,16 @@ func (c *Context) compileMultiple(reader io.Reader, entry *entryFrameCall) (comp
 	c.emit(vm.OP_RETURN)
 	c.decSP(1)
 	return c.chunk, result, nil
+}
+
+// compileTopForm compiles a form that is run next. An in-ns inside the form
+// moves *ns* for the rest of its compilation. The caller's own binding is put
+// back afterwards, because it should move only when the in-ns runs.
+func (c *Context) compileTopForm(o vm.Value) error {
+	if c.bindsNS() {
+		defer c.execContext.SetBinding(rt.CurrentNS, c.CurrentNS())
+	}
+	return c.compileForm(o)
 }
 
 // omitTopLevelEntryCall removes only a call to the selected entry from a
@@ -447,6 +476,7 @@ func (c *Context) enterFn(args []vm.Value) (*Context, error) {
 		closedOversSeq: []vm.Symbol{},
 		isFunction:     true,
 		tailPosition:   true,
+		execContext:    c.execContext,
 	}
 
 	for i := range args {
@@ -980,7 +1010,7 @@ func (c *Context) compileForm(o vm.Value) error {
 						}
 					}
 				}
-				newform, err := invokeMacro(fvar.(*vm.Var), o, argvec)
+				newform, err := c.invokeMacro(fvar.(*vm.Var), o, argvec)
 				if err != nil {
 					return NewCompileError(fmt.Sprintf("Executing macro %s (%s) failed", fvar, fvar.(*vm.Var).Deref())).Wrap(err)
 				}
