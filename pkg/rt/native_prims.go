@@ -390,8 +390,14 @@ func Conj(args ...vm.Value) (vm.Value, error) {
 		}
 	}
 	for i := 1; i < len(args); i++ {
-		if conjTakesEntries(seq) && !canConjMapEntry(args[i]) {
-			return vm.NIL, fmt.Errorf("conj expected map entry")
+		if conjTakesEntries(seq) {
+			// nil is skipped, as in the conj native in lang.go.
+			if args[i] == vm.NIL {
+				continue
+			}
+			if !canConjMapEntry(args[i]) {
+				return vm.NIL, fmt.Errorf("conj expected map entry")
+			}
 		}
 		seq = seq.Conj(args[i])
 	}

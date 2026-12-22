@@ -127,6 +127,20 @@
   (is (thrown? Exception (conj {:x 0} #{:a :b})))
   (is (= {:x 0 :a 1} (conj {:x 0} (vec [:a 1])))))
 
+(deftest conj-of-nil-onto-a-map-or-record-is-a-no-op
+  (testing "maps"
+    (is (= {} (conj {} nil)))
+    (is (= {:a 1} (conj {:a 1} nil)))
+    (is (= {:a 1} (conj (sorted-map :a 1) nil)))
+    (is (= {:a 1 :b 2} (conj {:a 1} nil [:b 2])))
+    (is (= {:a 1} (apply conj {:a 1} [nil]))))
+  (testing "records"
+    (is (= (->Point 3 4) (conj (->Point 3 4) nil)))
+    (is (= (->Point 1 4) (conj (->Point 3 4) nil [:x 1])))
+    (is (= {:tag :special} (meta (conj (with-meta (->Point 3 4) {:tag :special}) nil)))))
+  (testing "a vector still takes nil as an element"
+    (is (= [nil] (conj [] nil)))))
+
 (deftest record-seq-entries-are-map-entries
   (testing "a field's entry is a map entry, as in Clojure"
     (let [e (first (->Point 3 4))]
