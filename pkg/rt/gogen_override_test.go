@@ -174,3 +174,121 @@ func TestRecordGoOverrideFallbackKeepsOnlyCompiledFns(t *testing.T) {
 		t.Fatalf("a NativeFn was recorded as a fallback: %v", got)
 	}
 }
+
+// While its namespace's first load runs, a def of an overridden name binds
+// the override and keeps the compiled fn as the override's fallback (#1183),
+// so a value the chunk captures afterwards holds the native fn. Outside a
+// load (a namespace entered with in-ns at the REPL, or a load that failed and
+// never drained), for another name, for a value that is not a compiled fn,
+// and once ApplyGoOverrides has drained the namespace, the def binds what it
+// is given.
+func TestDefRootOverrideBindsOnlyDuringItsNamespacesFirstLoad(t *testing.T) {
+	const ns = "test.gogen-defroot"
+	reset := func() {
+		delete(pendingGoOverrides, ns)
+		delete(installedGoOverrides, ns)
+		publishPendingGoOverrides()
+		goOverrideFallbacksMu.Lock()
+		delete(goOverrideFallbacks, ns)
+		goOverrideFallbacksMu.Unlock()
+		takeGoOverrideClaims(ns)
+	}
+	reset()
+	t.Cleanup(reset)
+	if LookupNS(ns) != nil {
+		t.Fatalf("precondition: ns %q should not exist yet", ns)
+	}
+	override := vm.NewCtxNativeFn("work", func(*vm.ExecContext, []vm.Value) (vm.Value, error) { return vm.NIL, nil })
+	RegisterGoOverrides(ns, map[string]vm.Value{"work": override})
+	if vm.DefRootHook == nil {
+		t.Fatalf("RegisterGoOverrides did not set vm.DefRootHook")
+	}
+	target := vm.NewNamespace(ns)
+	work := target.Def("work", vm.NIL)
+	other := target.Def("other", vm.NIL)
+	compiled := vm.MakeFunc(1, false, nil)
+
+	if got := defRootOverride(work, compiled); got != compiled {
+		t.Fatalf("outside a load (in-ns at the REPL): got %v, want the compiled fn", got)
+	}
+
+	end := BeginGoOverrideLoad(ns)
+	if got := defRootOverride(work, compiled); got != override {
+		t.Fatalf("during the load: got %v, want the override", got)
+	}
+	if got := GoOverrideFallback(ns, "work"); got != compiled {
+		t.Fatalf("fallback = %v, want the compiled fn the def was given", got)
+	}
+	if got := defRootOverride(work, vm.MakeInt(7)); got != vm.MakeInt(7) {
+		t.Fatalf("a non-fn value was replaced: got %v", got)
+	}
+	if got := defRootOverride(other, compiled); got != compiled {
+		t.Fatalf("a name with no override was replaced: got %v", got)
+	}
+	end()
+
+	// The load failed: its override is still pending, but the window closed.
+	fixed := vm.MakeFunc(1, false, nil)
+	if got := defRootOverride(work, fixed); got != fixed {
+		t.Fatalf("a REPL def after a failed load: got %v, want the fn it was given", got)
+	}
+
+	end = BeginGoOverrideLoad(ns)
+	if got := defRootOverride(work, compiled); got != override {
+		t.Fatalf("during the retried load: got %v, want the override", got)
+	}
+	end()
+	work.SetRoot(override)
+	ApplyGoOverrides(target)
+	end = BeginGoOverrideLoad(ns)
+	defer end()
+	redef := vm.MakeFunc(1, false, nil)
+	if got := defRootOverride(work, redef); got != redef {
+		t.Fatalf("after the namespace drained: got %v, want the fn it was given", got)
+	}
+}
+
+// def and set! both write through OP_SET_VAR, so the hook binds the override
+// only for the first compiled fn a load stores into the var, the
+// namespace's own def. A set! later in the same load keeps the fn it was
+// given, so code the chunk runs afterwards calls it as on the VM, and
+// ApplyGoOverrides then leaves the var as the chunk left it.
+func TestDefRootOverrideLetsALaterSetBangStand(t *testing.T) {
+	const ns = "test.gogen-defroot-set"
+	reset := func() {
+		delete(pendingGoOverrides, ns)
+		delete(installedGoOverrides, ns)
+		publishPendingGoOverrides()
+		goOverrideFallbacksMu.Lock()
+		delete(goOverrideFallbacks, ns)
+		goOverrideFallbacksMu.Unlock()
+		takeGoOverrideClaims(ns)
+	}
+	reset()
+	t.Cleanup(reset)
+	override := vm.NewCtxNativeFn("greet", func(*vm.ExecContext, []vm.Value) (vm.Value, error) { return vm.NIL, nil })
+	RegisterGoOverrides(ns, map[string]vm.Value{"greet": override})
+	target := vm.NewNamespace(ns)
+	greet := target.Def("greet", vm.NIL)
+	compiled := vm.MakeFunc(1, false, nil)
+	replacement := vm.MakeFunc(1, false, nil)
+
+	end := BeginGoOverrideLoad(ns)
+	if got := defRootOverride(greet, compiled); got != override {
+		t.Fatalf("the def: got %v, want the override", got)
+	}
+	greet.SetRoot(override)
+	if got := defRootOverride(greet, replacement); got != replacement {
+		t.Fatalf("a set! after the def: got %v, want the fn it was given", got)
+	}
+	greet.SetRoot(replacement)
+	end()
+
+	ApplyGoOverrides(target)
+	if got := greet.Deref(); got != replacement {
+		t.Fatalf("after the load: var holds %v, want the set! value", got)
+	}
+	if _, ok := installedGoOverrides[ns]["greet"]; ok {
+		t.Fatalf("the override was recorded as installed, so a reload would put it back")
+	}
+}
