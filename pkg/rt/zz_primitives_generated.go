@@ -604,55 +604,55 @@ func _adapt_CoreCount(vs []vm.Value) (vm.Value, error) {
 	return r, nil
 }
 
-func _adapt_CoreExcludeInCurrentNs(vs []vm.Value) (vm.Value, error) {
+func _adapt_CoreExcludeInCurrentNs(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
 	if len(vs) < 0 {
 		return vm.NIL, fmt.Errorf("wrong number of args (%d), expected at least 0", len(vs))
 	}
-	r, err := CoreExcludeInCurrentNs(vs...)
+	r, err := CoreExcludeInCurrentNs(ec, vs[0:]...)
 	if err != nil {
 		return vm.NIL, err
 	}
 	return r, nil
 }
 
-func _adapt_CoreUse(vs []vm.Value) (vm.Value, error) {
+func _adapt_CoreUse(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
 	if len(vs) < 0 {
 		return vm.NIL, fmt.Errorf("wrong number of args (%d), expected at least 0", len(vs))
 	}
-	r, err := CoreUse(vs...)
+	r, err := CoreUse(ec, vs[0:]...)
 	if err != nil {
 		return vm.NIL, err
 	}
 	return r, nil
 }
 
-func _adapt_CoreAliasf(vs []vm.Value) (vm.Value, error) {
+func _adapt_CoreAliasf(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
 	if len(vs) < 0 {
 		return vm.NIL, fmt.Errorf("wrong number of args (%d), expected at least 0", len(vs))
 	}
-	r, err := CoreAliasf(vs...)
+	r, err := CoreAliasf(ec, vs[0:]...)
 	if err != nil {
 		return vm.NIL, err
 	}
 	return r, nil
 }
 
-func _adapt_CoreReferList(vs []vm.Value) (vm.Value, error) {
+func _adapt_CoreReferList(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
 	if len(vs) < 0 {
 		return vm.NIL, fmt.Errorf("wrong number of args (%d), expected at least 0", len(vs))
 	}
-	r, err := CoreReferList(vs...)
+	r, err := CoreReferList(ec, vs[0:]...)
 	if err != nil {
 		return vm.NIL, err
 	}
 	return r, nil
 }
 
-func _adapt_CoreMethodInvoke(vs []vm.Value) (vm.Value, error) {
+func _adapt_CoreMethodInvoke(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
 	if len(vs) < 0 {
 		return vm.NIL, fmt.Errorf("wrong number of args (%d), expected at least 0", len(vs))
 	}
-	r, err := CoreMethodInvoke(vs...)
+	r, err := CoreMethodInvoke(ec, vs[0:]...)
 	if err != nil {
 		return vm.NIL, err
 	}
@@ -967,11 +967,11 @@ func _adapt_CoreRepeat(vs []vm.Value) (vm.Value, error) {
 	return r, nil
 }
 
-func _adapt_CoreRefer(vs []vm.Value) (vm.Value, error) {
+func _adapt_CoreRefer(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
 	if len(vs) < 0 {
 		return vm.NIL, fmt.Errorf("wrong number of args (%d), expected at least 0", len(vs))
 	}
-	r, err := CoreRefer(vs...)
+	r, err := CoreRefer(ec, vs[0:]...)
 	if err != nil {
 		return vm.NIL, err
 	}
@@ -1352,11 +1352,11 @@ func _adapt_CoreReSeq(vs []vm.Value) (vm.Value, error) {
 	return r, nil
 }
 
-func _adapt_CoreRequiref(vs []vm.Value) (vm.Value, error) {
+func _adapt_CoreRequiref(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
 	if len(vs) < 0 {
 		return vm.NIL, fmt.Errorf("wrong number of args (%d), expected at least 0", len(vs))
 	}
-	r, err := CoreRequiref(vs...)
+	r, err := CoreRequiref(ec, vs[0:]...)
 	if err != nil {
 		return vm.NIL, err
 	}
@@ -1374,11 +1374,11 @@ func _adapt_CoreFindNs(vs []vm.Value) (vm.Value, error) {
 	return r, nil
 }
 
-func _adapt_CoreResolvef(vs []vm.Value) (vm.Value, error) {
+func _adapt_CoreResolvef(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
 	if len(vs) < 0 {
 		return vm.NIL, fmt.Errorf("wrong number of args (%d), expected at least 0", len(vs))
 	}
-	r, err := CoreResolvef(vs...)
+	r, err := CoreResolvef(ec, vs[0:]...)
 	if err != nil {
 		return vm.NIL, err
 	}
@@ -2900,11 +2900,11 @@ func RegisterGeneratedPrimitives() {
 			"key":                      {GoIdent: "CoreKeyf", LgName: "key", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
 			"val":                      {GoIdent: "CoreValf", LgName: "val", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
 			"count":                    {GoIdent: "CoreCount", LgName: "count", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
-			"exclude-in-current-ns":    {GoIdent: "CoreExcludeInCurrentNs", LgName: "exclude-in-current-ns", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
-			"use":                      {GoIdent: "CoreUse", LgName: "use", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
-			"alias":                    {GoIdent: "CoreAliasf", LgName: "alias", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
-			"refer-list":               {GoIdent: "CoreReferList", LgName: "refer-list", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
-			".":                        {GoIdent: "CoreMethodInvoke", LgName: ".", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
+			"exclude-in-current-ns":    {GoIdent: "CoreExcludeInCurrentNs", LgName: "exclude-in-current-ns", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true, NeedsEC: true},
+			"use":                      {GoIdent: "CoreUse", LgName: "use", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true, NeedsEC: true},
+			"alias":                    {GoIdent: "CoreAliasf", LgName: "alias", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true, NeedsEC: true},
+			"refer-list":               {GoIdent: "CoreReferList", LgName: "refer-list", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true, NeedsEC: true},
+			".":                        {GoIdent: "CoreMethodInvoke", LgName: ".", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true, NeedsEC: true},
 			"register-host-method!":    {GoIdent: "CoreRegisterHostMethod", LgName: "register-host-method!", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
 			"register-host-class!":     {GoIdent: "CoreRegisterHostClass", LgName: "register-host-class!", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
 			"concat*":                  {GoIdent: "CoreConcat", LgName: "concat*", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
@@ -2933,7 +2933,7 @@ func RegisterGeneratedPrimitives() {
 			"pop":                      {GoIdent: "CorePop", LgName: "pop", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
 			"iterate":                  {GoIdent: "CoreIterate", LgName: "iterate", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
 			"repeat":                   {GoIdent: "CoreRepeat", LgName: "repeat", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
-			"refer":                    {GoIdent: "CoreRefer", LgName: "refer", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
+			"refer":                    {GoIdent: "CoreRefer", LgName: "refer", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true, NeedsEC: true},
 			"format":                   {GoIdent: "CoreFormatf", LgName: "format", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
 			"rand":                     {GoIdent: "CoreRandf", LgName: "rand", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
 			"rand-int":                 {GoIdent: "CoreRandInt", LgName: "rand-int", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
@@ -2968,9 +2968,9 @@ func RegisterGeneratedPrimitives() {
 			"re-find":                  {GoIdent: "CoreReFind", LgName: "re-find", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
 			"re-matches":               {GoIdent: "CoreReMatches", LgName: "re-matches", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
 			"re-seq":                   {GoIdent: "CoreReSeq", LgName: "re-seq", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
-			"require":                  {GoIdent: "CoreRequiref", LgName: "require", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
+			"require":                  {GoIdent: "CoreRequiref", LgName: "require", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true, NeedsEC: true},
 			"find-ns":                  {GoIdent: "CoreFindNs", LgName: "find-ns", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
-			"resolve":                  {GoIdent: "CoreResolvef", LgName: "resolve", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
+			"resolve":                  {GoIdent: "CoreResolvef", LgName: "resolve", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true, NeedsEC: true},
 			"all-ns":                   {GoIdent: "CoreAllNs", LgName: "all-ns", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
 			"the-ns":                   {GoIdent: "CoreTheNs", LgName: "the-ns", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
 			"ns-publics":               {GoIdent: "CoreNsPublics", LgName: "ns-publics", Arity: -1, Variadic: true, ParamSpecs: []string{}, ResultSpec: "vm.Value", NeedsError: true},
@@ -3206,16 +3206,11 @@ func RegisterGeneratedPrimitives() {
 		defGeneratedPrimitive(ns, "clojure.core", "val", fn52)
 		fn53, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) { return _adapt_CoreCount(vs) })
 		defGeneratedPrimitive(ns, "clojure.core", "count", fn53)
-		fn54, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) { return _adapt_CoreExcludeInCurrentNs(vs) })
-		defGeneratedPrimitive(ns, "clojure.core", "exclude-in-current-ns", fn54)
-		fn55, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) { return _adapt_CoreUse(vs) })
-		defGeneratedPrimitive(ns, "clojure.core", "use", fn55)
-		fn56, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) { return _adapt_CoreAliasf(vs) })
-		defGeneratedPrimitive(ns, "clojure.core", "alias", fn56)
-		fn57, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) { return _adapt_CoreReferList(vs) })
-		defGeneratedPrimitive(ns, "clojure.core", "refer-list", fn57)
-		fn58, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) { return _adapt_CoreMethodInvoke(vs) })
-		defGeneratedPrimitive(ns, "clojure.core", ".", fn58)
+		defGeneratedPrimitive(ns, "clojure.core", "exclude-in-current-ns", vm.NewCtxNativeFn("exclude-in-current-ns", _adapt_CoreExcludeInCurrentNs))
+		defGeneratedPrimitive(ns, "clojure.core", "use", vm.NewCtxNativeFn("use", _adapt_CoreUse))
+		defGeneratedPrimitive(ns, "clojure.core", "alias", vm.NewCtxNativeFn("alias", _adapt_CoreAliasf))
+		defGeneratedPrimitive(ns, "clojure.core", "refer-list", vm.NewCtxNativeFn("refer-list", _adapt_CoreReferList))
+		defGeneratedPrimitive(ns, "clojure.core", ".", vm.NewCtxNativeFn(".", _adapt_CoreMethodInvoke))
 		fn59, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) { return _adapt_CoreRegisterHostMethod(vs) })
 		defGeneratedPrimitive(ns, "clojure.core", "register-host-method!", fn59)
 		fn60, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) { return _adapt_CoreRegisterHostClass(vs) })
@@ -3272,8 +3267,7 @@ func RegisterGeneratedPrimitives() {
 		defGeneratedPrimitive(ns, "clojure.core", "iterate", fn85)
 		fn86, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) { return _adapt_CoreRepeat(vs) })
 		defGeneratedPrimitive(ns, "clojure.core", "repeat", fn86)
-		fn87, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) { return _adapt_CoreRefer(vs) })
-		defGeneratedPrimitive(ns, "clojure.core", "refer", fn87)
+		defGeneratedPrimitive(ns, "clojure.core", "refer", vm.NewCtxNativeFn("refer", _adapt_CoreRefer))
 		fn88, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) { return _adapt_CoreFormatf(vs) })
 		defGeneratedPrimitive(ns, "clojure.core", "format", fn88)
 		fn89, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) { return _adapt_CoreRandf(vs) })
@@ -3342,12 +3336,10 @@ func RegisterGeneratedPrimitives() {
 		defGeneratedPrimitive(ns, "clojure.core", "re-matches", fn120)
 		fn121, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) { return _adapt_CoreReSeq(vs) })
 		defGeneratedPrimitive(ns, "clojure.core", "re-seq", fn121)
-		fn122, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) { return _adapt_CoreRequiref(vs) })
-		defGeneratedPrimitive(ns, "clojure.core", "require", fn122)
+		defGeneratedPrimitive(ns, "clojure.core", "require", vm.NewCtxNativeFn("require", _adapt_CoreRequiref))
 		fn123, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) { return _adapt_CoreFindNs(vs) })
 		defGeneratedPrimitive(ns, "clojure.core", "find-ns", fn123)
-		fn124, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) { return _adapt_CoreResolvef(vs) })
-		defGeneratedPrimitive(ns, "clojure.core", "resolve", fn124)
+		defGeneratedPrimitive(ns, "clojure.core", "resolve", vm.NewCtxNativeFn("resolve", _adapt_CoreResolvef))
 		fn125, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) { return _adapt_CoreAllNs(vs) })
 		defGeneratedPrimitive(ns, "clojure.core", "all-ns", fn125)
 		fn126, _ := vm.NativeFnType.Wrap(func(vs []vm.Value) (vm.Value, error) { return _adapt_CoreTheNs(vs) })

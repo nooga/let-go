@@ -33,7 +33,11 @@
    ;;    the future; the parent root is untouched. (in-ns is not the first body
    ;;    form — see the KNOWN LIMITATION note above.)
    (let [f (future (binding [*ns* (find-ns 'gold.a)] :nop (in-ns 'gold.b) (ns-name *ns*)))]
-     [@f (ns-name *ns*)])])
+     [@f (ns-name *ns*)])
+
+   ;; 5. resolve sees the future's binding, including an unqualified name.
+   (let [item (intern 'gold.a 'item 7)]
+     (= item @(future (binding [*ns* (find-ns 'gold.a)] (resolve 'item)))))])
 
 (println (pr-str (scenarios)))
 (shutdown-agents)

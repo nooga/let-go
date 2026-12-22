@@ -402,6 +402,18 @@ func TestContributeModeEmitsMetadataOnly(t *testing.T) {
 	}
 }
 
+func TestVariadicContextAdapter(t *testing.T) {
+	specs := []primSpec{{
+		GoPkg: "github.com/nooga/let-go/pkg/rt", Package: "rt",
+		GoIdent: "Resolve", Ns: "clojure.core", LgName: "resolve",
+		Arity: -1, Variadic: true, ResultSpec: "vm.Value", NeedsError: true, NeedsEC: true,
+	}}
+	out := emitFile(specs, "rt", "github.com/nooga/let-go/pkg/rt", true)
+	if !strings.Contains(out, "Resolve(ec, vs[0:]...)") {
+		t.Fatalf("adapter must forward the arguments after the execution context:\n%s", out)
+	}
+}
+
 func TestOwnModeEmitsBinding(t *testing.T) {
 	specs := []primSpec{{
 		GoPkg: "github.com/nooga/let-go/pkg/rt", Package: "rt",

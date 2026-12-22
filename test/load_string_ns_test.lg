@@ -3,6 +3,7 @@
 ;; rest of that string only.
 (ns test.load-string-ns-test
   (:require
+   [ir.passes.pipeline]
    [test :refer :all]))
 
 (def local-value 41)
@@ -35,3 +36,67 @@
       (load-string "1")
       (is (= 'load-string-ns-bound (ns-name *ns*))))
     (is (= root-before (ns-name @(future *ns*))))))
+
+;; A future that binds *ns* compiles, reads and expands the rest of the string
+;; in the namespace the string entered, not in the root's.
+(deftest load-string-in-a-future-stays-in-its-own-namespace
+  (is (= ["A" #{1 2} true '(+ 1 1) '[load-string-ns-worker here]
+          'load-string-ns-worker/helper :load-string-ns-worker/k :string/k]
+         @(future
+            (binding [*ns* *ns*]
+              (load-string "(ns load-string-ns-worker
+                              (:require [clojure.set :refer [union]]))
+                            (require '[clojure.string :as str])
+                            (defn helper [x] (str/upper-case x))
+                            (defmacro twice [x] (list '+ x x))
+                            (defmacro here [] (list 'quote [(ns-name *ns*) (first &form)]))
+                            [(helper \"a\") (union #{1} #{2}) (some? (resolve 'helper))
+                             (macroexpand '(twice 1)) (here) `helper ::k ::str/k]")))))
+  (is (some? (ns-resolve 'load-string-ns-worker 'helper)))
+  (is (nil? (ns-resolve 'test.load-string-ns-test 'helper))))
+
+;; Compiling an in-ns leaves a binding of *ns* alone. The binding moves when it
+;; runs.
+(deftest compiling-an-in-ns-leaves-the-callers-binding
+  (let [here  (ns-name *ns*)
+        inner "(binding [*ns* *ns*] (in-ns 'load-string-ns-inner) 1)"
+        run   (fn []
+                (binding [*ns* (the-ns here)]
+                  [(load-string (str inner " (ns-name *ns*)"))
+                   (load-string (str "(eval '" inner ") (ns-name *ns*)"))]))]
+    (is (= [here here] (run)))
+    (is (= [here here] @(future (run))))))
+
+(deftest eval-in-a-future-enters-the-namespace-of-a-do
+  @(future (binding [*ns* *ns*]
+             (load-string "(eval '(do (in-ns 'load-string-ns-do) (def x 1)))")))
+  (is (some? (ns-resolve 'load-string-ns-do 'x))))
+
+;; Without a binding a future shares the root's *ns*, which an expander can move
+;; for the code after it.
+(deftest an-expander-in-a-future-can-enter-a-namespace
+  (is (= 'load-string-ns-entered
+         @(future (load-string "(defmacro enter [] (in-ns 'load-string-ns-entered) nil)
+                                (enter)
+                                (clojure.core/ns-name clojure.core/*ns*)")))))
+
+(deftest reading-a-string-uses-the-bound-namespace
+  (is (= (repeat 4 [:load-string-ns-reader/k :string/k])
+         @(future
+            (binding [*ns* (create-ns 'load-string-ns-reader)]
+              (alias 's 'clojure.string)
+              [[(read-string "::k") (read-string "::s/k")]
+               (read-all-string "::k ::s/k")
+               [(read-code-string "::k") (read-code-string "::s/k")]
+               (read-all-code-string "::k ::s/k")])))))
+
+(deftest ir-compiled-defns-in-a-future-use-the-bound-namespace
+  (is (= 7 (binding [*ir-compile* true *ir-compile-strict* true]
+             @(future
+                (binding [*ns* *ns*]
+                  (load-string "(ns load-string-ns-ir)
+                                (def k 3)
+                                (defn a [x] (+ x k))
+                                (defn b [x] (a x))
+                                (b 4)"))))))
+  (is (nil? (ns-resolve 'test.load-string-ns-test 'a))))

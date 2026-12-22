@@ -161,3 +161,14 @@ func TestContext_CompileMultiArityFn(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, vm.TRUE, val)
 }
+
+// A Go host can bind *ns* on the root context. A macro expander runs there and
+// can enter a namespace for the forms after it.
+func TestExpanderEntersNamespaceUnderBoundRoot(t *testing.T) {
+	c := NewCompiler(vm.NewConsts(), rt.CoreNS)
+	rt.CurrentNS.PushBinding(rt.NS("bound-root-host"))
+	defer rt.CurrentNS.PopBinding()
+	_, got, err := c.CompileMultiple(strings.NewReader("(defmacro enter [] (in-ns 'bound-root-entered) nil) (enter) ::k"))
+	assert.NoError(t, err)
+	assert.Equal(t, vm.Keyword("bound-root-entered/k"), got)
+}

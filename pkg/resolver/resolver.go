@@ -144,18 +144,14 @@ func (r *NSResolver) loadFile(path string) (*vm.Namespace, error) {
 }
 
 func (r *NSResolver) loadSource(sourceName string, reader io.Reader, recordChunk bool) (*vm.Namespace, error) {
-	ons := r.ctx.CurrentNS()
-	// Restore the requiring namespace on EVERY exit path. CurrentNS is a
-	// process-wide var that the compile below repoints (via the scratch ns and
-	// the loaded file's own `(ns …)`); if CompileMultiple panics or returns
-	// early, an explicit single-site restore would be skipped and leave a stale
-	// CurrentNS poisoning later compiles. Deferring makes restoration
-	// unconditional.
-	defer r.ctx.SetCurrentNS(ons)
+	// ChildForLoad sets the root, but the dependency's in-ns can also
+	// change the caller's active binding. Restore both even on failure.
+	defer rt.CurrentNS.SetRoot(rt.CurrentNS.Root())
+	defer vm.RootExecContext.SetBinding(rt.CurrentNS, r.ctx.CurrentNS())
 	// Compile the dependency with a throwaway namespace as the initial
-	// CurrentNS — NOT the requiring namespace (ons). CurrentNS is a process-wide
-	// var, and the alias/refer simulations run against whatever it points at; if
-	// we seed it with `ons`, any ns-op the dependency emits before its own
+	// CurrentNS — NOT the requiring namespace. The alias/refer simulations
+	// run against the current namespace. If we seed it with the caller's
+	// namespace, any ns-op the dependency emits before its own
 	// `(ns …)` switches CurrentNS lands in the REQUIRING namespace's alias/refer
 	// table and clobbers it (e.g. a `[graph :as g]` in the dependency overwrites
 	// the requiring ns's `[gogen :as g]`). A well-formed namespace file's first
@@ -308,7 +304,8 @@ func (r *NSResolver) execPrecompiled(name string, chunk *vm.CodeChunk) (*vm.Name
 	r.cloading[name] = true
 	defer delete(r.cloading, name)
 
-	ons := r.ctx.CurrentNS()
+	defer rt.CurrentNS.SetRoot(rt.CurrentNS.Root())
+	defer vm.RootExecContext.SetBinding(rt.CurrentNS, r.ctx.CurrentNS())
 	err := vm.WithTypeScope(compiler.PrecompiledTypeScope(), func() error {
 		f := vm.NewFrame(chunk, nil)
 		f.SetExecContext(r.ctx.EvaluationExecContext())
@@ -317,7 +314,6 @@ func (r *NSResolver) execPrecompiled(name string, chunk *vm.CodeChunk) (*vm.Name
 		return err
 	})
 	if err != nil {
-		r.ctx.SetCurrentNS(ons)
 		// Wrap with vm.ExecutionError, not fmt.Errorf: FormatError walks the
 		// cause chain by concrete type (GetCause), so a %w-wrapped
 		// ExecutionError/ThrownError from RunProtected would render as one
@@ -326,7 +322,6 @@ func (r *NSResolver) execPrecompiled(name string, chunk *vm.CodeChunk) (*vm.Name
 			fmt.Sprintf("failed to load precompiled namespace %s", name)).Wrap(err)
 	}
 	nns := r.ctx.CurrentNS()
-	r.ctx.SetCurrentNS(ons)
 	// gogen_ir: drain Go-native overrides registered by the lowered
 	// package for this namespace (no-op on untagged builds).
 	rt.ApplyGoOverrides(nns)
