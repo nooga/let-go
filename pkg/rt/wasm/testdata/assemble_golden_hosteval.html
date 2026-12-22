@@ -362,6 +362,13 @@ const lgAudioIn = (() => {
             s.stream = stream;
             // Closed while the prompt was up: the tracks arrive after release.
             if (s.closed) { for (const t of stream.getTracks()) t.stop(); throw new Error('closed'); }
+            // A track ends when the user revokes the permission or the
+            // device goes away. The context keeps running on silence, so
+            // without this the guest would see capture as running and a new
+            // listen would not reopen. stop() in release does not fire it.
+            for (const t of stream.getTracks()) {
+              t.addEventListener('ended', () => fail(new Error('microphone track ended')));
+            }
             return ctx.createMediaStreamSource(stream);
           });
       }

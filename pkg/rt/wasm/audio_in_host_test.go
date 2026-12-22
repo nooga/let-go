@@ -15,7 +15,8 @@ import (
 
 // Drives the page side of audio input (lgAudioIn) in node against a fake
 // AudioContext: failures must end in the failed state with the session
-// released, and a page source must survive unlisten and listen again.
+// released, a page source must survive unlisten and listen again, and an
+// ended microphone track must fail the session so the next listen reopens.
 func TestAudioInputPageReleasesAndReusesItsSource(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -55,6 +56,7 @@ globalThis.window = { AudioContext: class {
   destination = new FakeNode();
   audioWorklet = { addModule: () => Promise.resolve() };
   createGain() { const g = new FakeNode(); g.gain = {}; return g; }
+  createMediaStreamSource() { return new FakeNode(); }
   resume() { return Promise.resolve(); }
   close() { closes++; this.state = 'closed'; return Promise.resolve(); }
 }};
@@ -115,6 +117,32 @@ const check = (ok, what) => { if (!ok) throw new Error(what); };
   check(state(sp) === 3, 'no mediaDevices: state ' + state(sp));
   check(closes === 1, 'no mediaDevices: context not closed');
   check(listeners.size === 0, 'no mediaDevices left listeners');
+
+  // The microphone: a track that ends after capture started (permission
+  // revoked, device unplugged) fails the session, and the next listen opens
+  // a new one.
+  const tracks = [];
+  globalThis.navigator.mediaDevices = { getUserMedia: async () => {
+    const tr = new EventTarget();
+    tr.stopped = false;
+    tr.stop = () => { tr.stopped = true; };
+    tracks.push(tr);
+    return { getTracks: () => [tr] };
+  }};
+  sp = spec();
+  lgAudioIn.open(sp);
+  await tick(); await tick(); await tick();
+  check(state(sp) === 1, 'microphone: state ' + state(sp));
+  tracks[0].dispatchEvent(new Event('ended'));
+  check(state(sp) === 3, 'ended track: state ' + state(sp));
+  check(listeners.size === 0, 'ended track left listeners');
+  check(closes === 2, 'ended track: context not closed');
+  sp = spec();
+  lgAudioIn.open(sp);
+  await tick(); await tick(); await tick();
+  check(state(sp) === 1 && tracks.length === 2, 'listen after an ended track: state ' + state(sp));
+  lgAudioIn.close();
+  check(tracks[1].stopped, 'unlisten left the microphone track running');
 })().catch((e) => { console.error(e); process.exit(1); });
 `
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
