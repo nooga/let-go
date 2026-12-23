@@ -389,6 +389,29 @@ func TestReaderMapUnmatchedConditionalDoesNotConsumeNextKey(t *testing.T) {
 	assert.Equal(t, vm.NewArrayMap([]vm.Value{vm.Keyword("b"), vm.Int(2)}), o)
 }
 
+func TestReaderMapCommentBetweenKeyAndValue(t *testing.T) {
+	// A line comment is not a form, so it must not drop the key before it.
+	a1 := vm.NewArrayMap([]vm.Value{vm.Keyword("a"), vm.Int(1)})
+	a1b2 := vm.NewArrayMap([]vm.Value{vm.Keyword("a"), vm.Int(1), vm.Keyword("b"), vm.Int(2)})
+	cases := map[string]vm.Value{
+		"{:a ;; comment\n 1}":                     a1,
+		"{:a ;; one\n ;; two\n 1}":                a1,
+		"{:a ;; first\n 1 ;; second\n :b 2}":      a1b2,
+		"{:a ;; first\n 1 :b ;; second\n 2 ;;\n}": a1b2,
+	}
+	for p, e := range cases {
+		r := NewLispReader(strings.NewReader(p), "<reader>")
+		o, err := r.Read()
+		assert.NoError(t, err, "input %q", p)
+		assert.Equal(t, e, o, "input %q", p)
+	}
+
+	// A comment cannot stand in for a missing value.
+	r := NewLispReader(strings.NewReader("{:a ;; comment\n}"), "<reader>")
+	_, err := r.Read()
+	assert.ErrorContains(t, err, "even number of forms")
+}
+
 func TestSimpleCall(t *testing.T) {
 	p := "(+ 40 2)"
 	r := NewLispReader(strings.NewReader(p), "<reader>")
