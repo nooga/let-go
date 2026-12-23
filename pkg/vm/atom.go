@@ -131,8 +131,14 @@ func (a *Atom) AlterMeta(fn Fn, args []Value) (Value, error) {
 }
 
 func (a *Atom) Reset(newVal Value) (Value, error) {
+	_, val, err := a.ResetVals(newVal)
+	return val, err
+}
+
+// ResetVals returns the values immediately before and after the reset.
+func (a *Atom) ResetVals(newVal Value) (Value, Value, error) {
 	if err := a.validate(newVal); err != nil {
-		return NIL, err
+		return NIL, NIL, err
 	}
 	a.mu.Lock()
 	oldVal := a.val
@@ -142,16 +148,22 @@ func (a *Atom) Reset(newVal Value) (Value, error) {
 	a.mu.Unlock()
 	if len(watches) > 0 {
 		if err := a.notifyWatches(oldVal, newVal); err != nil {
-			return NIL, err
+			return NIL, NIL, err
 		}
 	}
-	return newVal, nil
+	return oldVal, newVal, nil
 }
 
 // Swap applies fn to the current value and atomically sets the result.
 // The fn is called outside the lock; if the value changed during computation,
 // fn is retried with the new value (like Clojure's swap!).
 func (a *Atom) Swap(fn Fn, args []Value) (Value, error) {
+	_, newVal, err := a.SwapVals(fn, args)
+	return newVal, err
+}
+
+// SwapVals returns the old and new values from the successful swap attempt.
+func (a *Atom) SwapVals(fn Fn, args []Value) (Value, Value, error) {
 	for {
 		// Snapshot current value and generation
 		a.mu.Lock()
@@ -162,10 +174,10 @@ func (a *Atom) Swap(fn Fn, args []Value) (Value, error) {
 		// Compute new value without holding the lock
 		newVal, err := fn.Invoke(append([]Value{oldVal}, args...))
 		if err != nil {
-			return NIL, err
+			return NIL, NIL, err
 		}
 		if err := a.validate(newVal); err != nil {
-			return NIL, err
+			return NIL, NIL, err
 		}
 
 		// Try to set — only if generation hasn't changed
@@ -177,10 +189,10 @@ func (a *Atom) Swap(fn Fn, args []Value) (Value, error) {
 			a.mu.Unlock()
 			if len(watches) > 0 {
 				if err := a.notifyWatches(oldVal, newVal); err != nil {
-					return NIL, err
+					return NIL, NIL, err
 				}
 			}
-			return newVal, nil
+			return oldVal, newVal, nil
 		}
 		a.mu.Unlock()
 		// Generation changed — another goroutine mutated, retry
@@ -188,14 +200,13 @@ func (a *Atom) Swap(fn Fn, args []Value) (Value, error) {
 }
 
 // CompareAndSet atomically sets the value to newVal only if the current value
-// is identical to oldVal, returning true on success. Identity comparison (==),
-// matching Clojure's compare-and-set!.
+// is identical to oldVal according to Identical, returning true on success.
 func (a *Atom) CompareAndSet(oldVal, newVal Value) (bool, error) {
 	if err := a.validate(newVal); err != nil {
 		return false, err
 	}
 	a.mu.Lock()
-	if a.val != oldVal {
+	if !Identical(a.val, oldVal) {
 		a.mu.Unlock()
 		return false, nil
 	}

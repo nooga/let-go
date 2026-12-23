@@ -120,52 +120,6 @@ func setPtr(s vm.Set) uintptr {
 	return reflect.ValueOf(s).Pointer()
 }
 
-type arrayVectorIdentity struct {
-	data uintptr
-	len  int
-	cap  int
-}
-
-func arrayVectorIdentityOf(v vm.ArrayVector) arrayVectorIdentity {
-	return arrayVectorIdentity{
-		data: uintptr(unsafe.Pointer(unsafe.SliceData(v))),
-		len:  len(v),
-		cap:  cap(v),
-	}
-}
-
-// identicalValue compares Go representations without falling back to deep
-// equality. Comparable values retain Go's == behavior; slice- and map-backed
-// runtime values use their complete representation identity.
-func identicalValue(a, b vm.Value) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-	av := reflect.ValueOf(a)
-	bv := reflect.ValueOf(b)
-	if av.Comparable() && bv.Comparable() {
-		// Interface == on distinct dynamic types is false without comparing
-		// values, so no separate type check is needed on this path.
-		return a == b
-	}
-	if av.Type() != bv.Type() {
-		return false
-	}
-
-	switch left := a.(type) {
-	case vm.ArrayVector:
-		return arrayVectorIdentityOf(left) == arrayVectorIdentityOf(b.(vm.ArrayVector))
-	case vm.PersistentVector:
-		return left.SameIdentity(b.(vm.PersistentVector))
-	case vm.Map:
-		return mapPtr(left) == mapPtr(b.(vm.Map))
-	case vm.Set:
-		return setPtr(left) == setPtr(b.(vm.Set))
-	default:
-		return false
-	}
-}
-
 // identityEqShortCircuit decides equality without descending when the two
 // values are demonstrably identical at the Go level: same comparable scalar,
 // same backing slice, or same pointer. Returns (result, true) when it can
@@ -2743,8 +2697,7 @@ func installLangNS() {
 		if !ok {
 			return vm.NIL, fmt.Errorf("swap-vals! expected Fn")
 		}
-		old := at.Deref()
-		newVal, err := at.Swap(ec.Bind(fn), vs[2:])
+		old, newVal, err := at.SwapVals(ec.Bind(fn), vs[2:])
 		if err != nil {
 			return vm.NIL, err
 		}
@@ -6549,11 +6502,11 @@ func CoreResetVals(vs ...vm.Value) (vm.Value, error) {
 	if !ok {
 		return vm.NIL, fmt.Errorf("reset-vals! expected Atom")
 	}
-	old := at.Deref()
-	if _, err := at.Reset(vs[1]); err != nil {
+	old, newVal, err := at.ResetVals(vs[1])
+	if err != nil {
 		return vm.NIL, err
 	}
-	return vm.ArrayVector{old, vs[1]}, nil
+	return vm.ArrayVector{old, newVal}, nil
 }
 
 //lg:native
@@ -8714,7 +8667,7 @@ func CoreIdentical(vs ...vm.Value) (vm.Value, error) {
 	if len(vs) != 2 {
 		return vm.NIL, fmt.Errorf("wrong number of arguments %d", len(vs))
 	}
-	return vm.Boolean(identicalValue(vs[0], vs[1])), nil
+	return vm.Boolean(vm.Identical(vs[0], vs[1])), nil
 }
 
 //lg:native
