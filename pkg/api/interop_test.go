@@ -274,3 +274,38 @@ func BenchmarkUse(b *testing.B) {
 		b.Fatal(err)
 	}
 }
+
+func TestUnboxCallbackWithoutResult(t *testing.T) {
+	c, err := api.NewLetGo("interop")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got int
+	if err := c.Def("record", func(n int) int {
+		got = n
+		return n
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, code := range []string{
+		"(fn [] (record 42))",
+		"(let [n 42] (fn [] (record n)))",
+		"(fn ([] (record 42)) ([n] (record n)))",
+	} {
+		v, err := c.Run(code)
+		if err != nil {
+			t.Fatal(err)
+		}
+		unbox := v.Unbox().(func(any))
+		var callback func()
+		unbox(&callback)
+		got = 0
+		callback()
+		assert.Equal(t, 42, got, code)
+
+		var withResult func() int
+		unbox(&withResult)
+		assert.Equal(t, 42, withResult(), code)
+	}
+}
