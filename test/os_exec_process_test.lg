@@ -1,0 +1,12 @@
+;; os/exec returns the command as a boxed *exec.Cmd, whose fields `get` reads.
+(ns test.os-exec-process-test
+  (:require [test :refer :all]))
+
+(deftest exec-process-handle
+  (testing "a command that hasn't started has no process"
+    (is (nil? (get (os/exec "true") "Process"))))
+  (testing "the handle of a started command stops that process"
+    (let [cmd (os/exec "sleep" "10")]
+      (.Start cmd)
+      (is (nil? (.Kill (get cmd "Process"))))
+      (is (= "signal: killed" (.Error (.Wait cmd)))))))
