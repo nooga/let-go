@@ -110,6 +110,41 @@ func TestLgCompileCommand(t *testing.T) {
 		}
 	})
 
+	// The generated Go names a function's parameters itself, and writes some
+	// identifiers unqualified. A local with one of those names must not
+	// redeclare or shadow it (#1046).
+	t.Run("locals named like the generated code's own identifiers", func(t *testing.T) {
+		src := filepath.Join(fix, "localnames.lg")
+		if err := os.WriteFile(src, []byte(`(ns localnames)
+(defn fixed [x] (let [arg0 (str x "!")] (str arg0 x)))
+(defn looped [x n] (loop [a0 x i n] (if (pos? i) (recur (str a0 "+") (dec i)) a0)))
+(defn self-recur [x n] (let [a0 (str x "-")] (if (pos? n) (recur a0 (dec n)) a0)))
+(defn captured [& more]
+  (let [f (fn [y] (let [args (str y "?")] (str args (count more))))] (f "c")))
+(defn predeclared [x]
+  (let [len (str x 1) string (str len 2) error (str string 3) vm (str error 4)]
+    (str vm (count [len string]))))
+(defn -main [& more]
+  (let [args (or (seq more) ["none"])]
+    (println (first args) (fixed "f") (looped "l" 2) (self-recur "s" 1) (captured 1 2) (predeclared "p"))))
+(when-not *compiling-aot* (-main))
+`), 0644); err != nil {
+			t.Fatal(err)
+		}
+		exe := filepath.Join(t.TempDir(), "localnames.native")
+		if out, err := runCmd(ctx, t, bin, fix,
+			[]string{"compile", "-o", exe, "-work", t.TempDir(), src}, env...); err != nil {
+			t.Fatalf("lg compile: %v\n%s", err, out)
+		}
+		stdout, stderr, exit, err := runNativeEntryBinary(ctx, exe)
+		if err != nil || exit != 0 {
+			t.Fatalf("run: err=%v exit=%d stdout=%q stderr=%q", err, exit, stdout, stderr)
+		}
+		if want := []byte("none f!f l++ s-- c?2 p12342\n"); !bytes.Equal(stdout, want) {
+			t.Fatalf("stdout %q, want %q; stderr=%q", stdout, want, stderr)
+		}
+	})
+
 	// A file with no ns form that switches namespace with in-ns runs in that
 	// namespace, so its entry call is matched there.
 	t.Run("an in-ns entry file runs its entry once", func(t *testing.T) {
