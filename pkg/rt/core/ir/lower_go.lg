@@ -3709,7 +3709,22 @@
   (reduce (fn [s e] (if (:go-pkg e) (conj s (pkg-alias-from (:go-pkg e))) s))
           #{} (vals *lowered-registry*)))
 
-(defn- coalesce-map [f]
+(declare reserved-pkg-names)
+
+(defn- own-param-names
+  "Go names of f's parameters, and of the mutable copies a recur-fn makes of
+   them. They live in the block the locals are declared in, so a local with one
+   of these names would redeclare it."
+  [f]
+  (let [variadic? (ir/fn-variadic? f)
+        fixed     (if variadic? (dec (ir/fn-arity f)) (ir/fn-arity f))
+        names     (fn [base rest-name]
+                    (cond-> (mapv (fn [i] (go-arg-name base i)) (range fixed))
+                      variadic? (conj (go-args-name rest-name))))]
+    (cond-> (names "arg" "args")
+      (function-needs-recur-fn? f) (into (names "a" "args0")))))
+
+(defn- coalesce-map [f closed-exprs]
   ;; {nid go-name} for every nid whose source name is safe to coalesce; all
   ;; same-named versions map to the one bare name. Absent nids fall through to
   ;; value-name's versioned naming. Cached on f by lower-body.
@@ -3719,7 +3734,14 @@
   (let [;; What a renamed private fn declares is reserved as well: live renamed
         ;; to live_ must not be shadowed by a local live-, which munges to the
         ;; same name, nor a renamed clause-list fn's step__1 by a local step--1.
-        reserved (into (imported-pkg-aliases) (:declared *private-name-overrides*))
+        ;; So are the names the generated code writes itself: Go's predeclared
+        ;; identifiers and package aliases, f's parameters, and whatever a
+        ;; captured expression spells, such as the enclosing fn's args.
+        reserved (-> (imported-pkg-aliases)
+                     (into (reserved-pkg-names))
+                     (into (:declared *private-name-overrides*))
+                     (into (own-param-names f))
+                     (into (mapcat gogen/ident-names closed-exprs)))
         unsafe (into (oos-unsafe-names f) (oos-captured-names f))
         nids   (oos-all-nids f)
         name-types (reduce (fn [m nid]
@@ -4118,7 +4140,7 @@
   (swap! f dissoc :param-sources :closure-memo :const-params
          :gensym-renames :coalesce :inline-args))
 
-(defn- prepare-lower-body-metadata! [f st-result absorb?]
+(defn- prepare-lower-body-metadata! [f closed-exprs st-result absorb?]
   ;; Derived naming/liveness metadata must describe the emitter we will use.
   ;; Switch absorption is structured-emitter-only; the goto/bytecode path owns
   ;; the full CFG and must never inherit folded-away blocks or instructions.
@@ -4130,7 +4152,7 @@
   (swap! f assoc :closure-memo (atom {}))
   (swap! f assoc :const-params (const-param-map f))
   (swap! f assoc :gensym-renames (gensym-renumber-map f))
-  (swap! f assoc :coalesce (coalesce-map f))
+  (swap! f assoc :coalesce (coalesce-map f closed-exprs))
   ;; f is an Atom. Preserve caller/pipeline liveness when present; bootstrap
   ;; callers compute it lazily only when the dereferenced map lacks it.
   (when (nil? (:live (deref f)))
@@ -4156,7 +4178,7 @@
            st-result        (st/structurize f)
            structured?      (zero? (:fallbacks st-result))
            initial-live      (:live (deref f))
-           _                 (prepare-lower-body-metadata! f st-result structured?)
+           _                 (prepare-lower-body-metadata! f closed-exprs st-result structured?)
            structured-body  (when structured?
                               (lower-tree f closed-exprs (:tree st-result)))
            ;; A complete structurizer can still encounter an expression the tree
@@ -4165,7 +4187,7 @@
            ;; before goto emission or strict-mode bytecode fallback.
            _                 (when (and structured? (nil? structured-body))
                                (swap! f assoc :live initial-live)
-                               (prepare-lower-body-metadata! f st-result false))
+                               (prepare-lower-body-metadata! f closed-exprs st-result false))
            ;; Strict mode: refuse the goto-CFG drift path outright. Metadata has
            ;; already been restored above, so the caller's bytecode fallback does
            ;; not observe switch-only ownership state.
@@ -4663,9 +4685,9 @@
     "init"})
 
 (defn- reserved-pkg-names
-  "Every Go identifier a private fn may not declare: the predeclared ones, and
-   each package a file of this program can import (the fixed ones, the
-   program's own, and the native modules')."
+  "Every Go identifier a private fn or a local may not declare: the predeclared
+   ones, and each package a file of this program can import (the fixed ones,
+   the program's own, and the native modules')."
   []
   ;; (rt/native-modules) is {ns-string [module …]}, as native-registry reads it.
   (into (into (into go-predeclared-idents always-imported-idents)
