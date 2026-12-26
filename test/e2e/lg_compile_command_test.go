@@ -314,6 +314,45 @@ func TestLgCompileCommand(t *testing.T) {
 		}
 	})
 
+	// Importing a package named len, string or error hides the predeclared
+	// identifier from the whole file, and the generated code writes all three
+	// unqualified: size's dispatch on its arity is a len(args) switch (#1142).
+	t.Run("namespaces named len, string and error", func(t *testing.T) {
+		files := map[string]string{
+			"predecl/len.lg":    "(ns predecl.len)\n(defn of [xs] (count xs))\n",
+			"predecl/string.lg": "(ns predecl.string)\n(defn wrap [x] (str \"<\" x \">\"))\n",
+			"predecl/error.lg":  "(ns predecl.error)\n(defn note [x] (str \"e:\" x))\n",
+			"predecl/app.lg": `(ns predecl.app
+  (:require [predecl.len :as l] [predecl.string :as s] [predecl.error :as e]))
+(defn size
+  ([xs] (l/of xs))
+  ([xs ys] (+ (l/of xs) (l/of ys))))
+(defn -main [& _] (println (size [1 2 3]) (size [1] [2 3]) (s/wrap (e/note "x"))))
+(when-not *compiling-aot* (-main))
+`,
+		}
+		var paths []string
+		for _, rel := range []string{"predecl/len.lg", "predecl/string.lg", "predecl/error.lg", "predecl/app.lg"} {
+			path := filepath.Join(fix, rel)
+			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(files[rel]), 0644); err != nil {
+				t.Fatal(err)
+			}
+			paths = append(paths, path)
+		}
+		exe := filepath.Join(t.TempDir(), "predecl.native")
+		if out, err := runCmd(ctx, t, bin, fix,
+			append([]string{"compile", "-o", exe, "-work", t.TempDir()}, paths...), env...); err != nil {
+			t.Fatalf("lg compile: %v\n%s", err, out)
+		}
+		stdout, stderr, exit, err := runNativeEntryBinary(ctx, exe)
+		if err != nil || exit != 0 || string(stdout) != "3 3 <e:x>\n" {
+			t.Fatalf("run: err=%v exit=%d stdout=%q stderr=%q", err, exit, stdout, stderr)
+		}
+	})
+
 	// named.main and named.main- would both be written to named/main_, the
 	// second over the first, and calls into one would reach the other.
 	t.Run("two namespaces that lower to one directory are refused", func(t *testing.T) {
