@@ -28,6 +28,9 @@ func TestNamespaceToGoPackageAndDir(t *testing.T) {
 		{"app.go", "go_", "app/go_"},
 		{"app.type", "type_", "app/type_"},
 		{"app.init", "init_", "app/init_"},
+		{"app.len", "len_", "app/len_"},
+		{"string", "string_", "string_"},
+		{"error.util", "util", "error/util"},
 		{"main.util", "util", "main/util"},
 		{"go.run-all", "run_all", "go/run_all"},
 	} {
