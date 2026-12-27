@@ -65,7 +65,7 @@ func installTermNS() {
 	// default). Ctx-aware so api.WithKeySource / (binding [*keys* …]) is
 	// honored. "" is the end-of-input nil contract.
 	readKey := vm.NewCtxNativeFn("read-key", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
-		FlushHostOutput()
+		flushHostOutput()
 		s, err := boundKeySource(ec).ReadKey()
 		if err != nil {
 			return vm.NIL, err
@@ -77,7 +77,7 @@ func installTermNS() {
 	// key-pending? — non-blocking peek at the *keys* source. Lets animation
 	// / poll loops break out on input without parking in read-key.
 	keyPendingFn := vm.NewCtxNativeFn("key-pending?", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
-		FlushHostOutput()
+		flushHostOutput()
 		if boundKeySource(ec).KeyPending() {
 			return vm.TRUE, nil
 		}

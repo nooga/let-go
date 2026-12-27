@@ -163,16 +163,27 @@ func (w *HostWriter) invoke(s string) {
 	out.Invoke(s)
 }
 
-// FlushHostOutput sends the term/* output the installed host writer is
+// flushHostOutput sends the term/* output the installed host writer is
 // holding. Anything the JS host can observe after a draw (an event, a surface
-// frame, a wait for input, the end of the program) calls it first.
-func FlushHostOutput() {
+// frame, a wait for input, the end of the program) calls it first. It panics if
+// the onOutput handler throws; called from a native, that becomes the guest's
+// error, as it does for a write.
+func flushHostOutput() {
 	if registeredHostStdout == nil {
 		return
 	}
 	if w, ok := registeredHostStdout.writer.(*HostWriter); ok {
 		w.send()
 	}
+}
+
+// FlushHostOutput is flushHostOutput for the generated main, which runs outside
+// the VM: there a throwing onOutput handler would be a Go panic that ends the
+// runtime, so it is returned as an error.
+func FlushHostOutput() (err error) {
+	defer vm.RecoverPanic(&err)
+	flushHostOutput()
+	return nil
 }
 
 // writeTerm is WriteToOut for term/* output: the same *out* binding, held as

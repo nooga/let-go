@@ -33,6 +33,8 @@ const wasmOutputProgram = `(ns out)
                    (binding [*out* *err*] (println "d")) (term/write "e") (term/flush))
       "return" (do (term/write "a") (term/write "b"))
       "throw"  (do (term/write "a") (term/write "b") (throw (ex-info "boom" {})))
+      "sink"   (do (term/write "a") (term/write "boom"))
+      "sink-throw" (do (term/write "boom") (throw (ex-info "after" {})))
       "exit"   (do (term/write "a") (term/write "b") (os/exit 0))
       "sleep"  (do (term/write "a") (term/write "b") (sleep 200) (println "c"))
       "prompt" (do (term/write "name") (term/write "? ") (term/write (term/read-key)) (term/flush))
@@ -41,27 +43,46 @@ const wasmOutputProgram = `(ns out)
 (when-not *compiling-aot* (-main))
 `
 
-// The driver stands in for lg-host-core.js. It logs, in order, each _lgOutput
-// and _lgEmit call and the key it types 100 ms in, as JSON on stdout.
+// The driver stands in for lg-host-core.js. It logs, in order, the calls the
+// program makes to the JS host, and prints the log as JSON on stdout. A chunk
+// containing "boom" makes _lgOutput throw, as a failing onOutput handler does.
+// For a -w-host-eval build, which never returns, it then calls the installed
+// _lgEval and stops.
 const wasmOutputDriver = `const fs = require("fs");
 require(process.argv[2]);
+const scenario = process.argv[4];
 const log = [];
-const print = () => fs.writeSync(1, JSON.stringify(log));
-globalThis._lgOutput = (s) => log.push(s);
-globalThis._lgFlush = () => {};
+const print = () => fs.writeSync(1, "\n" + JSON.stringify(log));
+globalThis._lgOutput = (s) => {
+  if (s.includes("boom")) throw new Error("sink failed");
+  log.push(s);
+};
 globalThis._lgEmit = (name) => log.push("<emit " + name + ">");
-globalThis._lgUrlSearch = "?s=" + process.argv[4];
+globalThis._lgUrlSearch = "?s=" + scenario;
 const sab = new SharedArrayBuffer(200);
 globalThis._lgKeyInt32 = new Int32Array(sab);
 globalThis._lgKeyUint8 = new Uint8Array(sab);
-if (process.argv[4] === "prompt") setTimeout(() => {
+// The program's own first flush is one call; the second comes from read-key,
+// just before it waits. Typing there cannot race the program's startup.
+let flushes = 0;
+globalThis._lgFlush = () => {
+  if (scenario !== "prompt" || ++flushes !== 2) return;
   log.push("<key>");
   _lgKeyUint8[64] = 1;
   _lgKeyUint8[72] = "k".charCodeAt(0);
   Atomics.store(_lgKeyInt32, 1, 1);
-}, 100);
+};
+globalThis._lgRuntimeReady = () => {
+  log.push("<ready>");
+  setTimeout(() => {
+    log.push("<eval " + _lgEval('(do (term/write "c") (term/write "d") 1)') + ">");
+    log.push("<eval " + (_lgEval('(term/write "boom")').includes("sink failed") ? "error" : "ok") + ">");
+    print();
+    process.exit(0);
+  }, 50);
+};
 const go = new Go();
-go.exit = () => {};
+go.exit = (code) => { if (code !== 0) log.push("<exit " + code + ">"); };
 WebAssembly.instantiate(fs.readFileSync(process.argv[3]), go.importObject)
   .then((r) => go.run(r.instance)).then(print)
   .catch((e) => { console.error(e); process.exit(1); });
@@ -100,7 +121,7 @@ func TestWasmOutput(t *testing.T) {
 	driver := filepath.Join(dir, "run.js")
 	writeFile(t, driver, wasmOutputDriver)
 
-	run := func(t *testing.T, scenario string) []string {
+	run := func(t *testing.T, web, scenario string) (log []string, printed string) {
 		t.Helper()
 		cmd := exec.CommandContext(ctx, node, driver,
 			filepath.Join(strings.TrimSpace(goroot), "lib", "wasm", "wasm_exec.js"),
@@ -113,11 +134,10 @@ func TestWasmOutput(t *testing.T) {
 		// wasm_exec.js prints the program's stderr to stdout as well, before
 		// the log, so the log is the last line.
 		out := strings.TrimSpace(stdout.String())
-		var log []string
 		if err := json.Unmarshal([]byte(out[strings.LastIndex(out, "\n")+1:]), &log); err != nil {
 			t.Fatalf("driver log: %v\nstdout: %s\nstderr: %s", err, &stdout, &stderr)
 		}
-		return log
+		return log, out
 	}
 
 	for scenario, want := range map[string][]string{
@@ -133,13 +153,42 @@ func TestWasmOutput(t *testing.T) {
 		"emit":          {"ab", "<emit drawn>", "c"},
 	} {
 		t.Run(scenario, func(t *testing.T) {
-			if got := run(t, scenario); !splitsOf(got, want) {
+			if got, _ := run(t, web, scenario); !splitsOf(got, want) {
 				t.Errorf("got %q, want %q", got, want)
 			}
 		})
 	}
+	// A handler that fails on output sent after the program's last form is
+	// reported like any other error, and does not end the runtime with a panic.
+	for scenario, want := range map[string][]string{
+		"sink":       {"sink failed"},
+		"sink-throw": {"sink failed", "after"},
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			got, printed := run(t, web, scenario)
+			if len(got) != 0 || strings.Contains(printed, "goroutine ") {
+				t.Errorf("log %q, printed:\n%s", got, printed)
+			}
+			for _, w := range want {
+				if !strings.Contains(printed, w) {
+					t.Errorf("%q was not reported:\n%s", w, printed)
+				}
+			}
+		})
+	}
+	t.Run("host-eval", func(t *testing.T) {
+		web := filepath.Join(dir, "web-eval")
+		if out, err := runCmd(ctx, t, bin, dir, []string{"-w", web, "-w-wasm", "external", "-w-host-eval", app}, "LETGO_SRC="+root); err != nil {
+			t.Fatalf("lg -w -w-host-eval: %v\n%s", err, out)
+		}
+		got, _ := run(t, web, "return")
+		want := []string{"ab", "<ready>", "cd", "<eval 1>", "<eval error>"}
+		if !splitsOf(got, want) {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	})
 	t.Run("frame", func(t *testing.T) {
-		got := run(t, "frame")
+		got, _ := run(t, web, "frame")
 		// 300 term/* calls. Two chunks, or a few more if the runner is so slow
 		// that a frame outlives hostFrameMaxAge.
 		n := len(got)

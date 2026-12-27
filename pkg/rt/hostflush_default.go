@@ -7,6 +7,6 @@
 
 package rt
 
-// FlushHostOutput is a no-op here: only the WASM bundle's HostWriter holds
+// flushHostOutput is a no-op here: only the WASM bundle's HostWriter holds
 // output.
-func FlushHostOutput() {}
+func flushHostOutput() {}

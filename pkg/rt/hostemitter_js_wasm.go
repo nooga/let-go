@@ -33,6 +33,6 @@ func (e *HostEmitter) Emit(name, dataJSON string) {
 	if emit.IsUndefined() {
 		return
 	}
-	FlushHostOutput() // the event may describe what was just drawn
+	flushHostOutput() // the event may describe what was just drawn
 	emit.Invoke(name, dataJSON)
 }
