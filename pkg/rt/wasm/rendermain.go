@@ -51,6 +51,11 @@ func main() {
 		rt.NewWriterHandle("host-stdout", hostWriter),
 		rt.NewWriterHandle("host-stderr", hostWriter),
 	)
+	// Output drawn after the last flush, when the program ends or panics.
+	// os/exit skips deferred calls and flushes for itself. The error paths
+	// below flush before printing: printing lets Go go idle, which would set a
+	// JS timeout for the held frame that outlives the program and throws.
+	defer rt.FlushHostOutput()
 
 	// Route (js/emit ...) to the JS host via _lgEmit (HostEmitter), the dual
 	// of the HostWriter *out* routing above. Same SetRoot rationale.
@@ -107,12 +112,14 @@ const wasmReplaySnippet = `	// The unit's TypeScope is active while its chunks r
 			continue
 		}
 		if err := run(chunk); err != nil {
+			rt.FlushHostOutput()
 			fmt.Fprintf(os.Stderr, "error loading %s: %v\n", name, err)
 			return
 		}
 	}
 
 	if err := run(unit.MainChunk); err != nil {
+		rt.FlushHostOutput()
 		fmt.Fprint(os.Stderr, vm.FormatError(err))
 	}`
 
@@ -128,12 +135,15 @@ const wasmReplaySnippet = `	// The unit's TypeScope is active while its chunks r
 // entry but still reaches -w-host-eval's hooks. __LG_ENTRY_ARGS__ is decided
 // when the bundle is built, because a lowered entry cannot report its arity.
 const wasmEntryFrameSnippet = `	if err := rt.LoadProgramDependencies(unit); err != nil {
+		rt.FlushHostOutput()
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		return
 	}
 	if err := rt.RunMainChunk(unit); err != nil {
+		rt.FlushHostOutput()
 		fmt.Fprint(os.Stderr, vm.FormatError(err))
 	} else if err := rt.InvokeProgramEntry(vm.NewExecContext(), __LG_ENTRY_NS__, __LG_ENTRY_NAME__, __LG_ENTRY_ARGS__); err != nil {
+		rt.FlushHostOutput()
 		fmt.Fprint(os.Stderr, vm.FormatError(err))
 	}`
 
@@ -157,6 +167,7 @@ const wasmEntryFrameSnippet = `	if err := rt.LoadProgramDependencies(unit); err 
 const wasmHostEvalSnippet = `	host := wasmhost.New(consts)
 	wasmhost.NewResolver(ctx)
 	evalCode := func(code string) (string, error) {
+		defer rt.FlushHostOutput()
 		chunk, cerr := ctx.Compile(code)
 		if cerr != nil {
 			return "", cerr
@@ -183,6 +194,7 @@ const wasmHostEvalSnippet = `	host := wasmhost.New(consts)
 		if len(args) < 1 {
 			return ` + "`" + `{"ok":false,"error":{"code":"bad-request","message":"request expects one JSON string argument"}}` + "`" + `
 		}
+		defer rt.FlushHostOutput()
 		emitFrame := js.Global().Get("_lgRequestFrame")
 		host.HandleJSON(args[0].String(), func(frame string) {
 			if emitFrame.Type() == js.TypeFunction {

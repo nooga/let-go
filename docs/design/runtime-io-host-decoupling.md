@@ -70,6 +70,8 @@ For each: the proposal or decision, one alternative, and the tradeoff.
 - **Alternative:** route the generated bundle main through `pkg/api` so `WithStdout` is the literal seam.
 - **Tradeoff:** the bundle main runs precompiled bytecode and never touches `pkg/api`, so the public option can't reach it without teaching `pkg/api` to run a loaded unit. The option is the embedder-facing API; the primitive is the shared mechanism underneath. Reconciling them (so `WithStdout` is the one browser seam) is a reasonable later cleanup.
 
+On the WASM side the writer also decides when bytes cross to JS, because each crossing is a `postMessage` in worker mode. `print` and `*err*` output crosses at once. `term/*` output is held and crosses as one string per flush, starting at the program's first flush, so a program that never flushes is unaffected. `pkg/rt/hostwriter_js_wasm.go` lists what else sends held output.
+
 ### 5.2 Input shape: capability op + `HostReader` vs `*in*` as `io.Reader`
 
 - **Decided (#244):** keep `read-key` / `key-pending?` as `term/*` capability ops, backed by a host-supplied `KeySource` / `HostReader` (plus a wake primitive). `*in*`-as-`io.Reader` stays a separate, later seam for generic stdin streaming.

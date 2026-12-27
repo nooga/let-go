@@ -65,6 +65,7 @@ func installTermNS() {
 	// default). Ctx-aware so api.WithKeySource / (binding [*keys* …]) is
 	// honored. "" is the end-of-input nil contract.
 	readKey := vm.NewCtxNativeFn("read-key", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
+		FlushHostOutput()
 		s, err := boundKeySource(ec).ReadKey()
 		if err != nil {
 			return vm.NIL, err
@@ -76,6 +77,7 @@ func installTermNS() {
 	// key-pending? — non-blocking peek at the *keys* source. Lets animation
 	// / poll loops break out on input without parking in read-key.
 	keyPendingFn := vm.NewCtxNativeFn("key-pending?", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
+		FlushHostOutput()
 		if boundKeySource(ec).KeyPending() {
 			return vm.TRUE, nil
 		}
@@ -103,9 +105,9 @@ func installTermNS() {
 	ns.Def("size", sizeFn)
 
 	// --- Output functions — identical to native; route ANSI through *out* ---
-	// (WriteToOut) so (binding [*out* …]) is honored. xterm.js handles ANSI
-	// natively. *out*'s root is os.Stdout, so the served bundle's output still
-	// flows through the existing fs.writeSync path until the host-writer lands.
+	// (writeTerm) so (binding [*out* …]) is honored. xterm.js handles ANSI
+	// natively. In a bundle *out*'s root is the HostWriter, which holds these
+	// writes until the frame is flushed.
 
 	moveCursor := vm.NewCtxNativeFn("move-cursor", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
 		if len(vs) != 2 {
@@ -116,27 +118,27 @@ func installTermNS() {
 		if !ok1 || !ok2 {
 			return vm.NIL, fmt.Errorf("move-cursor expects integers")
 		}
-		return vm.NIL, WriteToOut(ec, fmt.Sprintf("\033[%d;%dH", int(row), int(col)))
+		return vm.NIL, writeTerm(ec, fmt.Sprintf("\033[%d;%dH", int(row), int(col)))
 	})
 	ns.Def("move-cursor", moveCursor)
 
 	clearFn := vm.NewCtxNativeFn("clear", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
-		return vm.NIL, WriteToOut(ec, "\033[2J")
+		return vm.NIL, writeTerm(ec, "\033[2J")
 	})
 	ns.Def("clear", clearFn)
 
 	clearLine := vm.NewCtxNativeFn("clear-line", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
-		return vm.NIL, WriteToOut(ec, "\033[2K")
+		return vm.NIL, writeTerm(ec, "\033[2K")
 	})
 	ns.Def("clear-line", clearLine)
 
 	hideCursor := vm.NewCtxNativeFn("hide-cursor", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
-		return vm.NIL, WriteToOut(ec, "\033[?25l")
+		return vm.NIL, writeTerm(ec, "\033[?25l")
 	})
 	ns.Def("hide-cursor", hideCursor)
 
 	showCursor := vm.NewCtxNativeFn("show-cursor", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
-		return vm.NIL, WriteToOut(ec, "\033[?25h")
+		return vm.NIL, writeTerm(ec, "\033[?25h")
 	})
 	ns.Def("show-cursor", showCursor)
 
@@ -160,7 +162,7 @@ func installTermNS() {
 		default:
 			return vm.NIL, fmt.Errorf("set-fg expects 1 or 3 args")
 		}
-		return vm.NIL, WriteToOut(ec, seq)
+		return vm.NIL, writeTerm(ec, seq)
 	})
 	ns.Def("set-fg", setFg)
 
@@ -184,27 +186,27 @@ func installTermNS() {
 		default:
 			return vm.NIL, fmt.Errorf("set-bg expects 1 or 3 args")
 		}
-		return vm.NIL, WriteToOut(ec, seq)
+		return vm.NIL, writeTerm(ec, seq)
 	})
 	ns.Def("set-bg", setBg)
 
 	resetStyle := vm.NewCtxNativeFn("reset-style", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
-		return vm.NIL, WriteToOut(ec, "\033[0m")
+		return vm.NIL, writeTerm(ec, "\033[0m")
 	})
 	ns.Def("reset-style", resetStyle)
 
 	bold := vm.NewCtxNativeFn("bold", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
-		return vm.NIL, WriteToOut(ec, "\033[1m")
+		return vm.NIL, writeTerm(ec, "\033[1m")
 	})
 	ns.Def("bold", bold)
 
 	underline := vm.NewCtxNativeFn("underline", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
-		return vm.NIL, WriteToOut(ec, "\033[4m")
+		return vm.NIL, writeTerm(ec, "\033[4m")
 	})
 	ns.Def("underline", underline)
 
 	inverse := vm.NewCtxNativeFn("inverse", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
-		return vm.NIL, WriteToOut(ec, "\033[7m")
+		return vm.NIL, writeTerm(ec, "\033[7m")
 	})
 	ns.Def("inverse", inverse)
 
@@ -218,7 +220,7 @@ func installTermNS() {
 		} else {
 			s = vs[0].String()
 		}
-		return vm.NIL, WriteToOut(ec, s)
+		return vm.NIL, writeTerm(ec, s)
 	})
 	ns.Def("write", writeFn)
 
@@ -237,7 +239,7 @@ func installTermNS() {
 		} else {
 			s = vs[2].String()
 		}
-		return vm.NIL, WriteToOut(ec, fmt.Sprintf("\033[%d;%dH%s", int(row), int(col), s))
+		return vm.NIL, writeTerm(ec, fmt.Sprintf("\033[%d;%dH%s", int(row), int(col), s))
 	})
 	ns.Def("write-at", writeAt)
 
@@ -258,12 +260,12 @@ func installTermNS() {
 	ns.Def("char-width", charWidth)
 
 	altScreen := vm.NewCtxNativeFn("alternate-screen", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
-		return vm.NIL, WriteToOut(ec, "\033[?1049h")
+		return vm.NIL, writeTerm(ec, "\033[?1049h")
 	})
 	ns.Def("alternate-screen", altScreen)
 
 	mainScreen := vm.NewCtxNativeFn("main-screen", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
-		return vm.NIL, WriteToOut(ec, "\033[?1049l")
+		return vm.NIL, writeTerm(ec, "\033[?1049l")
 	})
 	ns.Def("main-screen", mainScreen)
 
@@ -273,20 +275,20 @@ func installTermNS() {
 	// report into the same tagged map as native (keyValue). Defined here so the
 	// shared xsofy lifecycle (init/shutdown-terminal) resolves them in WASM too.
 	enableMouse := vm.NewCtxNativeFn("enable-mouse", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
-		return vm.NIL, WriteToOut(ec, "\033[?1000;1006h")
+		return vm.NIL, writeTerm(ec, "\033[?1000;1006h")
 	})
 	ns.Def("enable-mouse", enableMouse)
 
 	disableMouse := vm.NewCtxNativeFn("disable-mouse", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
-		return vm.NIL, WriteToOut(ec, "\033[?1000;1006l")
+		return vm.NIL, writeTerm(ec, "\033[?1000;1006l")
 	})
 	ns.Def("disable-mouse", disableMouse)
 
 	// flush — sync the active *out* binding, then drive the JS-side transport
 	// flush so the default screen path still reaches xterm.js. A rebound
-	// (buffered/embedder) *out* is flushed by Sync(); _lgFlush then no-ops on
-	// the empty screen buffer. The default-root *out* wraps os.Stdout, whose
-	// Sync() is a no-op in wasm, so _lgFlush stays the real screen flush.
+	// (buffered/embedder) *out* is flushed by Sync(), and so is the HostWriter
+	// at the bundle's root, which sends the frame it is holding. _lgFlush is
+	// the hook for a host that buffers on the JS side; the bundle's is empty.
 	flushFn := vm.NewCtxNativeFn("flush", func(ec *vm.ExecContext, vs []vm.Value) (vm.Value, error) {
 		return vm.NIL, flushOut(ec)
 	})
