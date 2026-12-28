@@ -129,6 +129,32 @@
     (is (> 5 4 3 2 1))
     (is (not (> 3 1 2)))))
 
+;; NaN is unordered against every number, a Ratio and a BigDecimal included
+;; (#1160). Without the NaN check in numCmpFallback the Ratio arm reads NaN as
+;; equal and the BigDecimal arm panics in big.Float.SetFloat64.
+(deftest nan-against-ratio-and-bigdecimal
+  (testing "Ratio"
+    (is (not (< 1/2 ##NaN)))
+    (is (not (<= 1/2 ##NaN)))
+    (is (not (> 1/2 ##NaN)))
+    (is (not (>= ##NaN 1/2)))
+    (is (not (<= ##NaN 1/2)))
+    (is (not (== 1/2 ##NaN))))
+
+  (testing "BigDecimal"
+    (is (not (< 1M ##NaN)))
+    (is (not (<= 1M ##NaN)))
+    (is (not (> ##NaN 1M)))
+    (is (not (>= ##NaN 1M)))
+    (is (not (== 1M ##NaN))))
+
+  (testing "ordered values still compare"
+    (is (<= 1/2 0.5))
+    (is (== 1/2 0.5))
+    (is (< 1/2 ##Inf))
+    (is (< 1M 2.5))
+    (is (> 1M ##-Inf))))
+
 (deftest checked-int-arithmetic
   (testing "integer overflow throws"
     (let [max-int 9223372036854775807
