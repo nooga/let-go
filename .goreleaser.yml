@@ -8,9 +8,13 @@ before:
     - go generate ./pkg/rt/
     # -short skips the expensive lowering harnesses (determinism, AOT diff,
     # deftype skeleton); those are gated in CI on every push to main, so this
-    # pre-build sanity run doesn't re-pay their ~minutes-long cost or risk the
-    # 60s timeout the determinism harness would otherwise blow.
-    - go test -short -timeout 60s ./...
+    # pre-build sanity run doesn't re-pay their ~minutes-long cost.
+    # The timeout is per package and is here to stop a hung test, not to bound
+    # a healthy run: by the time it trips, the release tag is already pushed.
+    # Package `test` took 51s in CI on 2026-12-12: 47s in the build job's
+    # test step, plus 4s for the Clojure suite, which that step skips and
+    # this hook runs. That was too close to the 60s this used to allow.
+    - go test -short -timeout 180s ./...
 
 builds:
   - id: unix

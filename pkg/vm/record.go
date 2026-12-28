@@ -242,11 +242,11 @@ func (r *Record) Assoc(key Value, val Value) Associative {
 			newFields := make([]Value, len(r.fields))
 			copy(newFields, r.fields)
 			newFields[idx] = val
-			return &Record{rtype: r.rtype, fields: newFields, extra: r.extra}
+			return &Record{rtype: r.rtype, fields: newFields, extra: r.extra, meta: r.meta}
 		}
 	}
 	// Otherwise, add to extra
-	return &Record{rtype: r.rtype, fields: r.fields, extra: r.extra.Assoc(key, val).(*PersistentMap)}
+	return &Record{rtype: r.rtype, fields: r.fields, extra: r.extra.Assoc(key, val).(*PersistentMap), meta: r.meta}
 }
 
 func (r *Record) Dissoc(key Value) Associative {
@@ -286,10 +286,20 @@ func (r *Record) Empty() Collection {
 	return &Record{rtype: r.rtype, fields: make([]Value, len(r.rtype.fields)), extra: EmptyPersistentMap}
 }
 
+// Conj adds a [k v] pair, given as a map entry or a two-element vector, or
+// every entry of a map, as PersistentMap.Conj does. Anything else, such as a
+// set or a string, leaves the record as it is: only a vector is a pair, so a
+// two-element set must not become a key and a value.
 func (r *Record) Conj(value Value) Collection {
-	// Conj a [k v] pair
-	if av, ok := value.(ArrayVector); ok && len(av) == 2 {
-		return r.Assoc(av[0], av[1]).(Collection)
+	if k, v, ok := conjPair(value); ok {
+		return r.Assoc(k, v).(Collection)
+	}
+	if isMapValue(value) {
+		var result Collection = r
+		for s := value.(Sequable).Seq(); s != nil && s != EmptyList; s = s.Next() {
+			result = result.Conj(s.First())
+		}
+		return result
 	}
 	return r
 }
@@ -318,7 +328,7 @@ func (r *Record) Seq() Seq {
 	var entries []Value
 	for i, kw := range r.rtype.fields {
 		if r.fields[i] != nil {
-			entries = append(entries, ArrayVector{kw, r.fields[i]})
+			entries = append(entries, MapEntry{Key: kw, Value: r.fields[i]})
 		}
 	}
 	// Append extra entries

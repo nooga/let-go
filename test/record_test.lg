@@ -97,6 +97,8 @@
   (testing "metadata on records"
     (let [p (with-meta (->Point 1 2) {:tag :special})]
       (is (= {:tag :special} (meta p)))
+      (is (= {:tag :special} (meta (assoc p :x 3))))
+      (is (= {:tag :special} (meta (conj p [:z 4]))))
       (is (= 1 (:x p)))
       (is (= Point (type p))))))
 
@@ -104,3 +106,35 @@
   (testing "seq over record fields"
     (let [entries (seq (->Point 3 4))]
       (is (= 2 (count entries))))))
+
+(deftest record-conj-merges-entries
+  (testing "merge, into and conj keep the values they add"
+    (is (= (->Point 1 0) (merge (->Point 0 0) {:x 1})))
+    (is (= 9 (:z (merge (->Point 0 0) {:x 1 :z 9}))))
+    (is (= (->Point 1 2) (into (->Point 0 0) {:x 1 :y 2})))
+    (is (= (->Point 3 4) (conj (->Point 0 0) (->Point 3 4))))
+    (is (= (->Point 1 0) (conj (->Point 0 0) (first {:x 1}))))
+    (is (= (->Point 0 5) (conj (->Point 0 0) [:y 5]))))
+  (testing "a sorted map adds its entries; a set or string is not a pair"
+    (is (= (->Point 1 2) (merge (->Point 0 0) (sorted-map :x 1 :y 2))))
+    (is (thrown? Exception (conj (->Point 0 0) #{:x :y})))
+    (is (thrown? Exception (conj (->Point 0 0) "ab")))))
+
+(deftest map-conj-takes-pairs-and-maps
+  (is (= {:x 1 :y 2} (conj {} (sorted-map :x 1 :y 2))))
+  (is (= {:x 1 :y 2} (merge {} (sorted-map :x 1 :y 2))))
+  (is (= {:x 3 :y 4} (conj {} (->Point 3 4))))
+  (is (thrown? Exception (conj {:x 0} #{:a :b})))
+  (is (= {:x 0 :a 1} (conj {:x 0} (vec [:a 1])))))
+
+(deftest record-seq-entries-are-map-entries
+  (testing "a field's entry is a map entry, as in Clojure"
+    (let [e (first (->Point 3 4))]
+      (is (map-entry? e))
+      (is (= :x (key e)))
+      (is (= 3 (val e)))
+      (is (= [:x 3] e))))
+  (testing "fixed fields and extra keys alike"
+    (let [p (assoc (->Point 3 4) :z 5)]
+      (is (= [:x :y :z] (map key p)))
+      (is (= [3 4 5] (map val p))))))

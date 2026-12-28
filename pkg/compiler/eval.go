@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"runtime/debug"
 	"strings"
 	"time"
 
@@ -206,10 +205,9 @@ func evalInit() {
 	// Bundle decode is a short, allocation-heavy burst (~5MB of transient
 	// garbage). Letting the GC fire mid-decode adds latency and jitter to a
 	// path that runs on every process start. Pause GC for the duration of
-	// boot and restore the prior target afterward; the transient garbage is
-	// reclaimed on the first collection once normal allocation resumes.
-	prevGC := debug.SetGCPercent(-1)
-	defer debug.SetGCPercent(prevGC)
+	// boot; the transient garbage is reclaimed on the first collection once
+	// normal allocation resumes. pauseBootGC sets where that first one falls.
+	defer pauseBootGC()()
 
 	if lookupStats {
 		vm.ResetLookupStats()

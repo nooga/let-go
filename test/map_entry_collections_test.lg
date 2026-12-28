@@ -28,3 +28,22 @@
     (is (= '(2 3) (pop '(1 2 3)))))
   (testing "popping an empty seq throws"
     (is (= :caught (try (pop '()) (catch e :caught))))))
+
+;; --- a map entry is a two-element vector, as in Clojure ---
+
+(deftest map-entry-is-a-vector
+  (testing "the vector operations answer as they do on [k v]"
+    (let [e (first {:a 1})]
+      (is (= :a (nth e 0)))
+      (is (= 1 (nth e 1)))
+      (is (= [:a :x] (assoc e 1 :x)))
+      (is (= [:a 2] (update e 1 inc)))
+      (is (= 1 (peek e)))
+      (is (= [:a] (pop e)))
+      (is (= '(1 :a) (rseq e)))
+      (is (= [1] (subvec e 1)))
+      (is (= :a (e 0)))
+      (is (= [:a 1 9] (into e [9])))
+      (is (= {:m 1} (meta (with-meta e {:m 1}))))))
+  (testing "[k v] destructuring"
+    (is (= [[:a 1]] (for [[k v] {:a 1}] [k v])))))
