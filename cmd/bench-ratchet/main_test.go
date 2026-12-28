@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"flag"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -10,6 +13,85 @@ import (
 
 	"github.com/nooga/let-go/pkg/perfdata"
 )
+
+func TestBenchRatchetArguments(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		args       []string
+		exitCode   int
+		wantStderr string
+		wantStdout bool
+	}{
+		{name: "mode-first help", args: []string{"machine-key", "-h"}, wantStderr: "Usage of"},
+		{name: "flags-first help", args: []string{"-h", "machine-key"}, wantStderr: "Usage of"},
+		{name: "mixed help", args: []string{"-count", "3", "machine-key", "--help"}, wantStderr: "Usage of"},
+		{name: "unknown flag", args: []string{"machine-key", "-unknown"}, exitCode: 2, wantStderr: "flag provided but not defined"},
+		{name: "unknown mode", args: []string{"unknown-mode"}, exitCode: 2, wantStderr: "unknown mode"},
+		{name: "extra positional", args: []string{"machine-key", "extra"}, exitCode: 2, wantStderr: "unexpected argument"},
+		{name: "after terminator", args: []string{"--", "machine-key", "-h"}, exitCode: 2, wantStderr: "unexpected argument"},
+		{name: "terminator before mode", args: []string{"--", "machine-key"}, wantStdout: true},
+		{name: "terminator as flag value", args: []string{"-sha", "--", "machine-key", "-h"}, wantStderr: "Usage of"},
+		{name: "flags-first mode", args: []string{"-count", "3", "machine-key"}, wantStdout: true},
+		{name: "mode-first invalid value", args: []string{"machine-key", "-count", "invalid"}, exitCode: 2, wantStderr: "invalid value"},
+		{name: "default check", args: []string{"-filter", "["}, exitCode: 2, wantStderr: "invalid -filter regexp"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.CommandContext(t.Context(), exe, append([]string{"-test.run=^TestBenchRatchetProcess$", "--"}, tc.args...)...)
+			cmd.Env = append(os.Environ(), "BENCH_RATCHET_TEST_PROCESS=1")
+			cmd.Dir = t.TempDir()
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			if err := cmd.Run(); err != nil && cmd.ProcessState == nil {
+				t.Fatal(err)
+			}
+			if code := cmd.ProcessState.ExitCode(); code != tc.exitCode {
+				t.Errorf("exit code = %d, want %d", code, tc.exitCode)
+			}
+			if gotStdout := stdout.Len() > 0; gotStdout != tc.wantStdout {
+				t.Errorf("stdout present = %t, want %t", gotStdout, tc.wantStdout)
+			}
+			if !strings.Contains(stderr.String(), tc.wantStderr) {
+				t.Errorf("stderr = %q, want %q", stderr.String(), tc.wantStderr)
+			}
+		})
+	}
+}
+
+func TestBenchRatchetProcess(t *testing.T) {
+	if os.Getenv("BENCH_RATCHET_TEST_PROCESS") != "1" {
+		return
+	}
+	os.Args = append([]string{"bench-ratchet"}, flag.Args()...)
+	flag.CommandLine = flag.NewFlagSet(os.Args[0], flag.ExitOnError)
+	main()
+	os.Exit(0)
+}
+
+func TestParseModePreservesBaselineFlag(t *testing.T) {
+	scratch := filepath.Join(t.TempDir(), "scratch baseline.json")
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"mode first", []string{"update", "-baseline", scratch}},
+		{"flags first", []string{"-baseline", scratch, "update"}},
+		{"mixed", []string{"-baseline", "update", "-force", "update", "-baseline=" + scratch}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			flags := flag.NewFlagSet("bench-ratchet", flag.ContinueOnError)
+			baseline := flags.String("baseline", defaultBaselinePath, "")
+			flags.Bool("force", false, "")
+			mode, err := parseMode(flags, tc.args)
+			if err != nil || mode != "update" || *baseline != scratch {
+				t.Fatalf("parseMode(%q) returned mode %q, baseline %q, error %v", tc.args, mode, *baseline, err)
+			}
+		})
+	}
+}
 
 func TestAggregateFromFileRetainsSamples(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "run.jsonl")
