@@ -107,13 +107,17 @@ func FormatError(err error) string {
 	}
 	if hasTrace {
 		b.WriteString("\n" + ansiBold + "stack trace:" + ansiReset + "\n")
+		// Same layout as clojure.stacktrace/print-stack-trace: only the first
+		// frame is prefixed with "at", later frames line up under it.
+		prefix := " at "
 		for i := len(frames) - 2; i >= 0; i-- {
 			f := frames[i]
 			loc := "<unknown>"
 			if f.source != nil {
 				loc = f.source.String()
 			}
-			fmt.Fprintf(&b, "  at %s (%s)\n", f.fnName, loc)
+			fmt.Fprintf(&b, "%s%s (%s)\n", prefix, f.fnName, loc)
+			prefix = "    "
 		}
 	}
 
