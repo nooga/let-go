@@ -6,6 +6,9 @@
 package rt
 
 import (
+	"fmt"
+	"sync"
+
 	"github.com/nooga/let-go/pkg/vm"
 )
 
@@ -95,7 +98,68 @@ func installGoOverride(ns *vm.Namespace, name string, fn vm.Value) {
 	if nf, ok := fn.(*vm.NativeFn); ok {
 		nf.SetName(name)
 	}
+	recordGoOverrideFallback(ns.Name(), name, v.Deref())
 	v.SetRoot(fn)
+}
+
+// goOverrideFallbacks holds, by namespace and name, the fn each override
+// replaced: the bytecode fn the namespace's own def produced. A lowered fn
+// with typed params is registered behind a guard that checks each argument's
+// runtime type; when one doesn't match, the guard calls this fn instead, so
+// the override behaves as the bytecode does for every argument.
+//
+// Rejected calls read it from any goroutine while a namespace loading on
+// another goroutine may write it, hence the lock.
+var (
+	goOverrideFallbacksMu sync.RWMutex
+	goOverrideFallbacks   = map[string]map[string]vm.Fn{}
+)
+
+// recordGoOverrideFallback keeps prev as the fallback for nsName/name when it
+// is a compiled let-go fn. Anything else the var may hold is not the bytecode:
+// another override's NativeFn (registered twice, or by a second package),
+// whose guard would call back here and loop, or a native fn bound by hand.
+func recordGoOverrideFallback(nsName, name string, prev vm.Value) {
+	var fn vm.Fn
+	switch f := prev.(type) {
+	case *vm.Func:
+		fn = f
+	case *vm.Closure:
+		fn = f
+	default:
+		return
+	}
+	goOverrideFallbacksMu.Lock()
+	defer goOverrideFallbacksMu.Unlock()
+	fallbacks := goOverrideFallbacks[nsName]
+	if fallbacks == nil {
+		fallbacks = map[string]vm.Fn{}
+		goOverrideFallbacks[nsName] = fallbacks
+	}
+	fallbacks[name] = fn
+}
+
+// CallGoOverrideFallback calls the fn the override of nsName/name replaced
+// with args, for a guarded override whose arguments didn't match its typed
+// signature.
+func CallGoOverrideFallback(ec *vm.ExecContext, nsName, name string, args []vm.Value) (vm.Value, error) {
+	fb := GoOverrideFallback(nsName, name)
+	// Not reached by a lowered defn: an override installs only after its
+	// namespace's chunk has run, so the var already holds the bytecode fn,
+	// which installGoOverride records. The error covers an override
+	// registered for a var nothing defined.
+	if fb == nil {
+		return vm.NIL, fmt.Errorf("%s/%s: arguments don't match its lowered signature, and there is no bytecode fn to call instead", nsName, name)
+	}
+	return ec.Invoke(fb, args)
+}
+
+// GoOverrideFallback returns the fn the override of nsName/name replaced, or
+// nil when there was none (the override defined the var itself).
+func GoOverrideFallback(nsName, name string) vm.Fn {
+	goOverrideFallbacksMu.RLock()
+	defer goOverrideFallbacksMu.RUnlock()
+	return goOverrideFallbacks[nsName][name]
 }
 
 // ApplyGoOverrides installs any pending overrides for ns, then puts back every

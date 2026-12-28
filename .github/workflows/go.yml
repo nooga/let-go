@@ -92,16 +92,17 @@ jobs:
       # test/gold/*.out goldens. Re-deriving those goldens from a LIVE Clojure is
       # done in the dedicated `gold-differential` job (no JVM dependency here).
       # -short skips the expensive lowering harnesses (determinism, AOT diff,
-      # deftype skeleton); they run in dedicated CI steps below so this lane
-      # stays inside a 60s per-package timeout.
+      # deftype skeleton); they run in dedicated CI steps below. The 180s
+      # per-package timeout is here to stop a hung test: package `test` took
+      # 47s in this step on 2026-12-12, and it grows with the .lg corpus.
       - name: Test with bundled bytecode stdlib
-        run: go test -short -v -timeout 60s ./... -skip TestClojureTestSuite
+        run: go test -short -v -timeout 180s ./... -skip TestClojureTestSuite
 
       - name: Clojure compatibility test suite with bundled bytecode stdlib
         run: go test ./test/ -count=1 -run TestClojureTestSuite -v
 
       - name: Test with source stdlib bootstrap
-        run: go test -tags bootstrap -short -v -timeout 60s ./... -skip TestClojureTestSuite
+        run: go test -tags bootstrap -short -v -timeout 180s ./... -skip TestClojureTestSuite
 
       - name: Clojure compatibility test suite with source stdlib bootstrap
         run: go test -tags bootstrap ./test/ -count=1 -run TestClojureTestSuite -v

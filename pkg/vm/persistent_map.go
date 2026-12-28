@@ -108,6 +108,33 @@ func (e MapEntry) Hash() uint32 {
 	return ArrayVector{e.Key, e.Value}.Hash()
 }
 
+// Nth makes a map entry vm.Indexed, so nth and [k v] destructuring index it
+// directly instead of walking a seq built for each access. Callers
+// bounds-check first, as Indexed requires; past the end it returns nil, as
+// ArrayVector.Nth does, rather than the value.
+func (e MapEntry) Nth(i int) Value {
+	switch i {
+	case 0:
+		return e.Key
+	case 1:
+		return e.Value
+	}
+	return NIL
+}
+
+// A map entry is a two-element vector, as in Clojure. The operations below
+// are rarer than nth and answer through that vector, so each returns what
+// the same operation on [k v] returns.
+func (e MapEntry) SeqFrom(i int) Seq            { return ArrayVector{e.Key, e.Value}.SeqFrom(i) }
+func (e MapEntry) Assoc(k, v Value) Associative { return ArrayVector{e.Key, e.Value}.Assoc(k, v) }
+func (e MapEntry) Dissoc(k Value) Associative   { return ArrayVector{e.Key, e.Value}.Dissoc(k) }
+func (e MapEntry) Arity() int                   { return 1 }
+func (e MapEntry) Invoke(args []Value) (Value, error) {
+	return ArrayVector{e.Key, e.Value}.Invoke(args)
+}
+func (e MapEntry) Meta() Value            { return NIL }
+func (e MapEntry) WithMeta(m Value) Value { return ArrayVector{e.Key, e.Value}.WithMeta(m) }
+
 func MapEntryKV(entry Value) (Value, Value, bool) {
 	switch e := entry.(type) {
 	case MapEntry:
@@ -848,16 +875,45 @@ func (m *PersistentMap) Conj(value Value) Collection {
 		}
 		return result
 	}
-	if av, ok := value.(ArrayVector); ok && len(av) == 2 {
-		return m.Assoc(av[0], av[1]).(*PersistentMap)
+	if k, v, ok := conjPair(value); ok {
+		return m.Assoc(k, v).(*PersistentMap)
 	}
-	// Handle PersistentVector or any 2-element collection with Lookup
-	if l, ok := value.(Lookup); ok {
-		if c, ok := value.(Counted); ok && c.RawCount() == 2 {
-			return m.Assoc(l.ValueAt(Int(0)), l.ValueAt(Int(1))).(*PersistentMap)
+	if isMapValue(value) {
+		var result Collection = m
+		for s := value.(Sequable).Seq(); s != nil && s != EmptyList; s = s.Next() {
+			result = result.Conj(s.First())
 		}
+		return result
 	}
 	return m
+}
+
+// conjPair is the key and value conj takes from a map entry or a
+// two-element vector. Clojure takes a pair only from those; a two-element
+// set, string or list is not one.
+func conjPair(value Value) (Value, Value, bool) {
+	switch v := value.(type) {
+	case MapEntry:
+		return v.Key, v.Value, true
+	case ArrayVector:
+		if len(v) == 2 {
+			return v[0], v[1], true
+		}
+	case PersistentVector:
+		if v.RawCount() == 2 {
+			return v.ValueAt(Int(0)), v.ValueAt(Int(1)), true
+		}
+	}
+	return nil, nil, false
+}
+
+// isMapValue reports whether conj of value adds each of its entries.
+func isMapValue(value Value) bool {
+	switch value.(type) {
+	case *PersistentMap, *SortedMap, *Record, Map:
+		return true
+	}
+	return false
 }
 
 // --- Associative interface ---

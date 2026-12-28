@@ -153,3 +153,24 @@ func TestGoOverridesSurviveTheNamespaceChunkReplay(t *testing.T) {
 		t.Fatalf("restoring the override replaced #'%s/g with a new Var", nsName)
 	}
 }
+
+// Only a compiled let-go fn is kept as an override's fallback. A NativeFn in
+// the var may be another override instance (registered twice), whose guard
+// would call the fallback again and recurse; recording it is the bug.
+func TestRecordGoOverrideFallbackKeepsOnlyCompiledFns(t *testing.T) {
+	const ns = "test.gogen-fallback"
+	compiled := vm.MakeFunc(1, false, nil)
+	recordGoOverrideFallback(ns, "f", compiled)
+	if got := GoOverrideFallback(ns, "f"); got != compiled {
+		t.Fatalf("fallback = %v, want the compiled fn", got)
+	}
+	native := vm.NewCtxNativeFn("f", func(*vm.ExecContext, []vm.Value) (vm.Value, error) { return vm.NIL, nil })
+	recordGoOverrideFallback(ns, "f", native)
+	if got := GoOverrideFallback(ns, "f"); got != compiled {
+		t.Fatalf("a NativeFn replaced the recorded fallback: got %v", got)
+	}
+	recordGoOverrideFallback(ns, "g", native)
+	if got := GoOverrideFallback(ns, "g"); got != nil {
+		t.Fatalf("a NativeFn was recorded as a fallback: %v", got)
+	}
+}
