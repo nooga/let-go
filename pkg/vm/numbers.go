@@ -1,6 +1,7 @@
 package vm
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -917,8 +918,12 @@ func NumGt(a, b Value) (bool, error) {
 			return av.val.Cmp(bv.val) > 0, nil
 		}
 	}
-	if c, err := numCmpFallback(a, b); err == nil {
+	c, err := numCmpFallback(a, b)
+	if err == nil {
 		return c > 0, nil
+	}
+	if errors.Is(err, errUnordered) {
+		return false, nil
 	}
 	return false, fmt.Errorf("cannot compare %s and %s", a.Type().Name(), b.Type().Name())
 }
@@ -958,8 +963,12 @@ func NumLt(a, b Value) (bool, error) {
 			return av.val.Cmp(bv.val) < 0, nil
 		}
 	}
-	if c, err := numCmpFallback(a, b); err == nil {
+	c, err := numCmpFallback(a, b)
+	if err == nil {
 		return c < 0, nil
+	}
+	if errors.Is(err, errUnordered) {
+		return false, nil
 	}
 	return false, fmt.Errorf("cannot compare %s and %s", a.Type().Name(), b.Type().Name())
 }
@@ -998,8 +1007,12 @@ func NumGe(a, b Value) (bool, error) {
 			return av.val.Cmp(bv.val) >= 0, nil
 		}
 	}
-	if c, err := numCmpFallback(a, b); err == nil {
+	c, err := numCmpFallback(a, b)
+	if err == nil {
 		return c >= 0, nil
+	}
+	if errors.Is(err, errUnordered) {
+		return false, nil
 	}
 	return false, fmt.Errorf("cannot compare %s and %s", a.Type().Name(), b.Type().Name())
 }
@@ -1038,8 +1051,12 @@ func NumLe(a, b Value) (bool, error) {
 			return av.val.Cmp(bv.val) <= 0, nil
 		}
 	}
-	if c, err := numCmpFallback(a, b); err == nil {
+	c, err := numCmpFallback(a, b)
+	if err == nil {
 		return c <= 0, nil
+	}
+	if errors.Is(err, errUnordered) {
+		return false, nil
 	}
 	return false, fmt.Errorf("cannot compare %s and %s", a.Type().Name(), b.Type().Name())
 }
@@ -1268,8 +1285,14 @@ func numBinOpFallback(a, b Value, rop ratOp, bop bdOp, fop floatOp) (Value, erro
 	return NIL, fmt.Errorf("unsupported types")
 }
 
+// errUnordered is what numCmpFallback reports when one side is NaN. NaN is
+// unordered against every number, so <, <=, >, >= and == all answer false,
+// as IEEE 754 comparison and Clojure do.
+var errUnordered = errors.New("unordered: NaN operand")
+
 // numCmpFallback handles Ratio and BigDecimal comparisons.
-// Returns -1, 0, 1 like big.Rat.Cmp / big.Float.Cmp.
+// Returns -1, 0, 1 like big.Rat.Cmp / big.Float.Cmp, or errUnordered when
+// the other side is NaN.
 func numCmpFallback(a, b Value) (int, error) {
 	// BigDecimal
 	if ad, ok := a.(*BigDecimal); ok {
@@ -1278,6 +1301,9 @@ func numCmpFallback(a, b Value) (int, error) {
 		}
 		bf, ok := ToFloat(b)
 		if ok {
+			if math.IsNaN(bf) {
+				return 0, errUnordered
+			}
 			bv := new(big.Float).SetPrec(bigDecimalPrec).SetFloat64(bf)
 			return ad.val.Cmp(bv), nil
 		}
@@ -1285,6 +1311,9 @@ func numCmpFallback(a, b Value) (int, error) {
 	if bd, ok := b.(*BigDecimal); ok {
 		af, ok := ToFloat(a)
 		if ok {
+			if math.IsNaN(af) {
+				return 0, errUnordered
+			}
 			av := new(big.Float).SetPrec(bigDecimalPrec).SetFloat64(af)
 			return av.Cmp(bd.val), nil
 		}
@@ -1297,6 +1326,9 @@ func numCmpFallback(a, b Value) (int, error) {
 		if _, ok := b.(Float); ok {
 			af := ar.ToFloat64()
 			bf := float64(b.(Float))
+			if math.IsNaN(bf) {
+				return 0, errUnordered
+			}
 			if af < bf {
 				return -1, nil
 			}
@@ -1313,6 +1345,9 @@ func numCmpFallback(a, b Value) (int, error) {
 		if _, ok := a.(Float); ok {
 			af := float64(a.(Float))
 			bf := br.ToFloat64()
+			if math.IsNaN(af) {
+				return 0, errUnordered
+			}
 			if af < bf {
 				return -1, nil
 			}

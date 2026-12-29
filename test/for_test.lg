@@ -42,3 +42,22 @@
 (deftest for-nested-three-way
   (testing "three-level nesting"
     (is (= 8 (count (for [x [1 2] y [3 4] z [5 6]] [x y z]))))))
+
+(deftest for-while
+  (testing ":while ends the iteration at the first false test"
+    (is (= '(1 2) (for [x [1 2 9 1] :while (< x 5)] x)))
+    (is (= '() (for [x [9 1 2] :while (< x 5)] x))))
+  (testing ":while ends an infinite sequence"
+    (is (= '(0 1 2) (for [x (range) :while (< x 3)] x))))
+  (testing ":while ends only the binding it follows"
+    (is (= '([1 1] [2 1] [2 2] [3 1] [3 2] [3 3])
+           (for [x [1 2 3] y (range 1 10) :while (<= y x)] [x y])))
+    (is (= '([1 :a] [1 :b] [2 :a] [2 :b])
+           (for [x [1 2 9 1] :while (< x 5) y [:a :b]] [x y]))))
+  (testing ":while combined with :let and :when"
+    (is (= '(10 20)
+           (for [x [1 2 3 1] :let [z (* x 10)] :while (< z 25)] z)))
+    (is (= '(1 3)
+           (for [x [1 2 3 4 7 1] :when (odd? x) :while (< x 5)] x)))
+    (is (= '(2 4)
+           (for [x [1 2 3 4 7 2] :while (< x 5) :when (even? x)] x)))))
