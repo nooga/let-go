@@ -72,20 +72,26 @@ type FuncInterface func(any)
 
 // Unbox implements Unbox
 func (l *Func) Unbox() any {
-	proxy := func(in []reflect.Value) []reflect.Value {
-		args := make([]Value, len(in))
-		for i := range in {
-			a, _ := BoxValue(in[i]) // error not propagatable through reflect proxy
-			args[i] = a
-		}
-		f := NewFrame(l.chunk, args)
-		out, _ := f.Run() // error not propagatable through reflect proxy
-		return []reflect.Value{reflect.ValueOf(out.Unbox())}
-	}
+	return unboxCallback(func(args []Value) (Value, error) {
+		return NewFrame(l.chunk, args).Run()
+	})
+}
+
+func unboxCallback(invoke func([]Value) (Value, error)) func(any) {
 	return func(fptr any) {
 		fn := reflect.ValueOf(fptr).Elem()
-		v := reflect.MakeFunc(fn.Type(), proxy)
-		fn.Set(v)
+		typ := fn.Type()
+		fn.Set(reflect.MakeFunc(typ, func(in []reflect.Value) []reflect.Value {
+			args := make([]Value, len(in))
+			for i := range in {
+				args[i], _ = BoxValue(in[i]) // error not propagatable through reflect proxy
+			}
+			out, _ := invoke(args) // error not propagatable through reflect proxy
+			if typ.NumOut() == 0 {
+				return nil
+			}
+			return []reflect.Value{reflect.ValueOf(out.Unbox())}
+		}))
 	}
 }
 
@@ -254,20 +260,7 @@ func (l *Closure) WithMeta(m Value) Value {
 
 // Unbox implements Unbox
 func (l *Closure) Unbox() any {
-	proxy := func(in []reflect.Value) []reflect.Value {
-		args := make([]Value, len(in))
-		for i := range in {
-			a, _ := BoxValue(in[i]) // error not propagatable through reflect proxy
-			args[i] = a
-		}
-		out, _ := l.Invoke(args)
-		return []reflect.Value{reflect.ValueOf(out.Unbox())}
-	}
-	return func(fptr any) {
-		fn := reflect.ValueOf(fptr).Elem()
-		v := reflect.MakeFunc(fn.Type(), proxy)
-		fn.Set(v)
-	}
+	return unboxCallback(l.Invoke)
 }
 
 func (l *Closure) Arity() int {
@@ -333,20 +326,7 @@ func (l *MultiArityFn) WithMeta(m Value) Value {
 
 // Unbox implements Unbox
 func (l *MultiArityFn) Unbox() any {
-	proxy := func(in []reflect.Value) []reflect.Value {
-		args := make([]Value, len(in))
-		for i := range in {
-			a, _ := BoxValue(in[i]) // error not propagatable through reflect proxy
-			args[i] = a
-		}
-		out, _ := l.Invoke(args)
-		return []reflect.Value{reflect.ValueOf(out.Unbox())}
-	}
-	return func(fptr any) {
-		fn := reflect.ValueOf(fptr).Elem()
-		v := reflect.MakeFunc(fn.Type(), proxy)
-		fn.Set(v)
-	}
+	return unboxCallback(l.Invoke)
 }
 
 func (l *MultiArityFn) Arity() int {
