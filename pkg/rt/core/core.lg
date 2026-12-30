@@ -1932,16 +1932,19 @@
 ;; for — lazy list comprehension
 ;; (for [x xs, y ys, :let [z expr], :when pred, :while pred] body)
 ;; Supports: multiple bindings (nested iteration), :let, :when, :while
-(defn- for-emit [steps body]
+;; nextform is the sequence of the remaining iterations of the closest enclosing
+;; :bind. A form that leaves it out, as :while does, ends that binding.
+(defn- for-emit [steps body nextform]
   (if (empty? steps)
-    (list 'list body)
+    (if nextform
+      (list 'concat-list (list 'list body) nextform)
+      (list 'list body))
     (let [step (first steps)
-          rest-steps (next steps)
-          inner (for-emit (or rest-steps []) body)]
+          rest-steps (or (next steps) [])]
       (case (first step)
-        :let   (list 'let (second step) inner)
-        :when  (list 'when (second step) inner)
-        :while inner
+        :let   (list 'let (second step) (for-emit rest-steps body nextform))
+        :when  (list 'if (second step) (for-emit rest-steps body nextform) nextform)
+        :while (list 'when (second step) (for-emit rest-steps body nextform))
         :bind  (let [sym   (step 1)
                      coll  (step 2)
                      itersym (gensym "for__iter")
@@ -1954,19 +1957,23 @@
                      ;; bindings — the inner loop then reads the OUTER cursor and
                      ;; recurses forever (stack overflow under -tags gogen_ir).
                      ssym    (gensym "for__s")
-                     xssym   (gensym "for__xs")]
-                 ;; Use atom for self-reference since named fn doesn't work
-                 (list 'let [atomsym (list 'atom nil)
-                             '_      (list 'reset! atomsym
-                                           (list 'fn [ssym]
-                                                 (list 'lazy-seq
-                                                       (list 'when-let [xssym (list 'seq ssym)]
-                                                             (list 'let [sym (list 'first xssym)]
-                                                                   (list 'concat-list
-                                                                         inner
-                                                                         (list (list 'deref atomsym) (list 'rest xssym))))))))
-                             itersym (list 'deref atomsym)]
-                       (list itersym coll)))))))
+                     xssym   (gensym "for__xs")
+                     inner   (for-emit rest-steps body
+                                       (list (list 'deref atomsym) (list 'rest xssym)))
+                     ;; Use atom for self-reference since named fn doesn't work
+                     iter
+                     (list 'let [atomsym (list 'atom nil)
+                                 '_      (list 'reset! atomsym
+                                               (list 'fn [ssym]
+                                                     (list 'lazy-seq
+                                                           (list 'when-let [xssym (list 'seq ssym)]
+                                                                 (list 'let [sym (list 'first xssym)]
+                                                                       inner)))))
+                                 itersym (list 'deref atomsym)]
+                           (list itersym coll))]
+                 (if nextform
+                   (list 'concat-list iter nextform)
+                   iter))))))
 
 (defmacro for [bindings body]
   ;; Parse binding vector into steps
@@ -1978,7 +1985,7 @@
                     (= (first b) :when)  (recur (drop 2 b) (conj acc [:when (second b)]))
                     (= (first b) :while) (recur (drop 2 b) (conj acc [:while (second b)]))
                     :else                (recur (drop 2 b) (conj acc [:bind (first b) (second b)])))))]
-    (for-emit steps body)))
+    (for-emit steps body nil)))
 
 (defmacro cond->
   [expr & clauses]

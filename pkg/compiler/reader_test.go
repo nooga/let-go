@@ -57,6 +57,45 @@ func TestReaderBasic(t *testing.T) {
 	}
 }
 
+func TestReaderOctalLiterals(t *testing.T) {
+	cases := map[string]vm.Value{
+		"0":      vm.Int(0),
+		"-0":     vm.Int(0),
+		"+0":     vm.Int(0),
+		"010":    vm.Int(8),
+		"017":    vm.Int(15),
+		"-010":   vm.Int(-8),
+		"-017":   vm.Int(-15),
+		"+010":   vm.Int(8),
+		"0x10":   vm.Int(16),
+		"2r1010": vm.Int(10),
+		"16rFF":  vm.Int(255),
+		"0.5":    vm.Float(0.5),
+		"0e3":    vm.Float(0),
+	}
+	for p, e := range cases {
+		r := NewLispReader(strings.NewReader(p), "<reader>")
+		o, err := r.Read()
+		assert.NoError(t, err, p)
+		assert.Equal(t, e, o, p)
+	}
+
+	for _, p := range []string{"1/2", "0N", "0M", "010.5"} {
+		r := NewLispReader(strings.NewReader(p), "<reader>")
+		o, err := r.Read()
+		assert.NoError(t, err, p)
+		assert.NotNil(t, o, p)
+	}
+
+	for _, p := range []string{"08", "018", "-08", "-018", "+08", "019", "09N", "018N", "-08N", "+09n"} {
+		r := NewLispReader(strings.NewReader(p), "<reader>")
+		_, err := r.Read()
+		if assert.Error(t, err, p) {
+			assert.Contains(t, err.Error(), "invalid number: "+p, p)
+		}
+	}
+}
+
 func TestReadStringAttachesMetadataToMap(t *testing.T) {
 	got, err := ReadString(`^{:doc "mapping"} {"a" "b"}`)
 	assert.NoError(t, err)
@@ -387,6 +426,29 @@ func TestReaderMapUnmatchedConditionalDoesNotConsumeNextKey(t *testing.T) {
 	o, err := r.Read()
 	assert.NoError(t, err)
 	assert.Equal(t, vm.NewArrayMap([]vm.Value{vm.Keyword("b"), vm.Int(2)}), o)
+}
+
+func TestReaderMapCommentBetweenKeyAndValue(t *testing.T) {
+	// A line comment is not a form, so it must not drop the key before it.
+	a1 := vm.NewArrayMap([]vm.Value{vm.Keyword("a"), vm.Int(1)})
+	a1b2 := vm.NewArrayMap([]vm.Value{vm.Keyword("a"), vm.Int(1), vm.Keyword("b"), vm.Int(2)})
+	cases := map[string]vm.Value{
+		"{:a ;; comment\n 1}":                     a1,
+		"{:a ;; one\n ;; two\n 1}":                a1,
+		"{:a ;; first\n 1 ;; second\n :b 2}":      a1b2,
+		"{:a ;; first\n 1 :b ;; second\n 2 ;;\n}": a1b2,
+	}
+	for p, e := range cases {
+		r := NewLispReader(strings.NewReader(p), "<reader>")
+		o, err := r.Read()
+		assert.NoError(t, err, "input %q", p)
+		assert.Equal(t, e, o, "input %q", p)
+	}
+
+	// A comment cannot stand in for a missing value.
+	r := NewLispReader(strings.NewReader("{:a ;; comment\n}"), "<reader>")
+	_, err := r.Read()
+	assert.ErrorContains(t, err, "even number of forms")
 }
 
 func TestSimpleCall(t *testing.T) {

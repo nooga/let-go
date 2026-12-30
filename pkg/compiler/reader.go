@@ -640,6 +640,23 @@ fail:
 	return vm.NIL, NewReaderError(r, fmt.Sprintf("invalid char constant \\%s", toks))
 }
 
+// leadingZeroOctalDigits returns the digits of s (after an optional sign)
+// when s is an all-digit integer literal with a leading zero and at least
+// one more digit.
+func leadingZeroOctalDigits(s string) (string, bool) {
+	if len(s) > 0 && (s[0] == '+' || s[0] == '-') {
+		s = s[1:]
+	}
+	if len(s) > 1 && s[0] == '0' && strings.Trim(s, "0123456789") == "" {
+		return s, true
+	}
+	return "", false
+}
+
+func hasInvalidOctalDigit(digits string) bool {
+	return strings.Trim(digits[1:], "01234567") != ""
+}
+
 func readNumber(r *LispReader, ru rune) (vm.Value, error) {
 	s := strings.Builder{}
 	s.WriteRune(ru)
@@ -663,6 +680,9 @@ func readNumber(r *LispReader, ru rune) (vm.Value, error) {
 	// Check for explicit BigInt suffix: 123N
 	if len(sn) > 1 && (sn[len(sn)-1] == 'N' || sn[len(sn)-1] == 'n') {
 		numStr := sn[:len(sn)-1]
+		if digits, ok := leadingZeroOctalDigits(numStr); ok && hasInvalidOctalDigit(digits) {
+			return vm.NIL, NewReaderError(r, fmt.Sprintf("invalid number: %s", sn))
+		}
 		if bi, ok := vm.NewBigIntFromString(numStr); ok {
 			r.closeToken(TokenNumber)
 			return bi, nil
@@ -699,9 +719,14 @@ func readNumber(r *LispReader, ru rune) (vm.Value, error) {
 			return vm.MaybeDowngrade(bi), nil
 		}
 	}
-	// Octal literal: 0377
-	if len(numStr) > 1 && numStr[0] == '0' && numStr[1] >= '0' && numStr[1] <= '7' {
-		if i, err := strconv.ParseInt(numStr[1:], 8, 64); err == nil {
+	// Octal literal: 0377. Leading-zero integer literals are octal, so
+	// digits outside 0-7 (08, 018) are reader errors instead of silently
+	// falling through to decimal parsing.
+	if digits, ok := leadingZeroOctalDigits(numStr); ok {
+		if hasInvalidOctalDigit(digits) {
+			return vm.NIL, NewReaderError(r, fmt.Sprintf("invalid number: %s", sn))
+		}
+		if i, err := strconv.ParseInt(digits[1:], 8, 64); err == nil {
 			if neg {
 				i = -i
 			}
@@ -921,7 +946,8 @@ func readMap(r *LispReader, _ rune) (vm.Value, error) {
 		// map key (odd position), drop the orphaned key so the map stays even.
 		// Data reading follows Clojure: a discard splices nothing, so
 		// {"a" #_x "b"} is {"a" "b"} and an odd result is an error.
-		if !r.data && len(ret) == prevLen && len(ret)%2 != 0 {
+		// A line comment (ch2 == ';') is not a form, so it never drops the key.
+		if !r.data && ch2 != ';' && len(ret) == prevLen && len(ret)%2 != 0 {
 			ret = ret[:len(ret)-1]
 		}
 	}
