@@ -920,7 +920,8 @@ func readMap(r *LispReader, _ rune) (vm.Value, error) {
 		// map key (odd position), drop the orphaned key so the map stays even.
 		// Data reading follows Clojure: a discard splices nothing, so
 		// {"a" #_x "b"} is {"a" "b"} and an odd result is an error.
-		if !r.data && len(ret) == prevLen && len(ret)%2 != 0 {
+		// A line comment (ch2 == ';') is not a form, so it never drops the key.
+		if !r.data && ch2 != ';' && len(ret) == prevLen && len(ret)%2 != 0 {
 			ret = ret[:len(ret)-1]
 		}
 	}
