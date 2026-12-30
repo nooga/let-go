@@ -647,6 +647,7 @@ browser-inspector:
 #   QUALITY_CI_SECONDS=n       CI wall time, for the coverage-efficiency term
 #   QUALITY_EDN=path           also write the machine-readable report there
 #   QUALITY_TOP=n              size of the "top complexity" section
+#   QUALITY_BASE=rev           report the change since rev instead of the full tree
 # The Go half of the quality corpus is measured by its own Go tool. Assigned
 # before the target that names it: make expands a rule's prerequisites when it
 # reads the rule, so a later assignment would leave the prerequisite empty.
@@ -662,7 +663,7 @@ quality quality-aot: $(GO-CALLABLES)
 	LG_SOURCE_PATHS=scripts $(LG) scripts/quality.lg $(QUALITY-FLAGS) \
 	  --since $${QUALITY_SINCE:-$$(date -v-180d +%Y-%m-%d 2>/dev/null || date -d '180 days ago' +%Y-%m-%d)} \
 	  $${QUALITY_GO_COVER:+--go-cover $$QUALITY_GO_COVER} $${QUALITY_CI_SECONDS:+--ci-seconds $$QUALITY_CI_SECONDS} \
-	  $${QUALITY_EDN:+--edn $$QUALITY_EDN} $${QUALITY_TOP:+--top $$QUALITY_TOP}
+	  $${QUALITY_EDN:+--edn $$QUALITY_EDN} $${QUALITY_TOP:+--top $$QUALITY_TOP} $${QUALITY_BASE:+--base $$QUALITY_BASE}
 
 $(GO-CALLABLES): $(shell find cmd/go-callables -name '*.go')
 	go build -o $@ ./cmd/go-callables
