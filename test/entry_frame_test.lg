@@ -324,6 +324,15 @@
       (is (= (:source r)
              (pipeline/lower-ns-to-go "appscratch" result-ns forms))))))
 
+(deftest lower-ns-to-go-result-destructured-rest
+  (let [forms '[(defn optional-value [x & [option]] (or option x))
+                (defn options [x & [a b]] [x a b])
+                (defn nested [x & [[a b]]] [x a b])
+                (defn by-key [x & {:keys [option]}] (or option x))
+                (defn rest-value [x & options] (or (first options) x))]]
+    (is (= #{"optional-value" "options" "nested" "by-key" "rest-value"}
+           (set (map :fn-name (:fns (lower-result forms))))))))
+
 (deftest main-dashmain-collision-calls-resolved-name
   ;; Both main and -main munge to Main; the lowerer's collision map emits
   ;; -main as Main__main. The frame must call that, not the plain Main that

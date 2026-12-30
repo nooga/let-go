@@ -1604,7 +1604,15 @@
                         (recur (inc i) (rest remaining)))))
         variadic? (not= amp-pos -1)
         fixed-args (if variadic? (take amp-pos args-vec) args-vec)
-        rest-sym   (when variadic? (nth args-vec (inc amp-pos) nil))
+        rest-arg   (when variadic? (nth args-vec (inc amp-pos) nil))
+        rest-pattern? (or (vector? rest-arg) (map? rest-arg))
+        rest-sym   (if rest-pattern? (gensym "rest__") rest-arg)
+        body-forms (if rest-pattern?
+                     (let [value (if (map? rest-arg)
+                                   (list 'clojure.core/seq-to-map-for-destructuring rest-sym)
+                                   rest-sym)]
+                       (list (macroexpand (list* 'clojure.core/let [rest-arg value] body-forms))))
+                     body-forms)
         has-destructure? (some (fn [x] (not (symbol? x))) fixed-args)]
     (when (or variadic? has-destructure?)
       (let [result (loop [remaining fixed-args flat-args [] let-binds [] arg-tags []]

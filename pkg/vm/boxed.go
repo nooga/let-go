@@ -88,11 +88,38 @@ func (n *Boxed) ValueAtOr(key Value, dflt Value) Value {
 	if !ok {
 		return dflt
 	}
-	v, err := BoxValue(reflect.ValueOf(n.value).FieldByName(name))
+	field, ok := exportedField(n.value, name)
+	if !ok {
+		return dflt
+	}
+	v, err := BoxValue(field)
 	if err != nil {
 		return dflt
 	}
 	return v
+}
+
+// exportedField returns the named field of a struct, or of the struct that a
+// pointer leads to. It reports false where reflection would panic: for a nil
+// pointer, a value that isn't a struct, and an unexported field.
+func exportedField(value any, name string) (reflect.Value, bool) {
+	v := reflect.ValueOf(value)
+	for v.Kind() == reflect.Pointer {
+		v = v.Elem()
+	}
+	if v.Kind() != reflect.Struct {
+		return reflect.Value{}, false
+	}
+	sf, ok := v.Type().FieldByName(name)
+	if !ok {
+		return reflect.Value{}, false
+	}
+	// The error means that the field is promoted from a nil embedded pointer.
+	field, err := v.FieldByIndexErr(sf.Index)
+	if err != nil || !field.CanInterface() {
+		return reflect.Value{}, false
+	}
+	return field, true
 }
 
 // BoxedType is the type of NilValues. Guarded by boxedTypesMu: boxing values

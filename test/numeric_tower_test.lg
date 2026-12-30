@@ -26,6 +26,11 @@
     (is (= 3.0 (+ 1.5 1.5)))
     (is (float? (+ 1.5 1.5))))
 
+  (testing "NaN propagates through BigDecimal arithmetic"
+    (is (NaN? (+ 1M ##NaN)))
+    (is (NaN? (- ##NaN 1M)))
+    (is (NaN? (* 2M ##NaN))))
+
   (testing "int + int stays int"
     (is (= 3 (+ 1 2)))
     (is (int? (+ 1 2)))))
@@ -128,6 +133,32 @@
     (is (> 3 2 1))
     (is (> 5 4 3 2 1))
     (is (not (> 3 1 2)))))
+
+;; NaN is unordered against every number, a Ratio and a BigDecimal included
+;; (#1160). Without the NaN check in numCmpFallback the Ratio arm reads NaN as
+;; equal and the BigDecimal arm panics in big.Float.SetFloat64.
+(deftest nan-against-ratio-and-bigdecimal
+  (testing "Ratio"
+    (is (not (< 1/2 ##NaN)))
+    (is (not (<= 1/2 ##NaN)))
+    (is (not (> 1/2 ##NaN)))
+    (is (not (>= ##NaN 1/2)))
+    (is (not (<= ##NaN 1/2)))
+    (is (not (== 1/2 ##NaN))))
+
+  (testing "BigDecimal"
+    (is (not (< 1M ##NaN)))
+    (is (not (<= 1M ##NaN)))
+    (is (not (> ##NaN 1M)))
+    (is (not (>= ##NaN 1M)))
+    (is (not (== 1M ##NaN))))
+
+  (testing "ordered values still compare"
+    (is (<= 1/2 0.5))
+    (is (== 1/2 0.5))
+    (is (< 1/2 ##Inf))
+    (is (< 1M 2.5))
+    (is (> 1M ##-Inf))))
 
 (deftest checked-int-arithmetic
   (testing "checked unary minus"
