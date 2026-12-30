@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -56,7 +57,11 @@ type Namespace struct {
 	refers   map[Symbol]*Refer
 	aliases  map[Symbol]*Namespace
 	excludes map[Symbol]bool // names excluded from clojure.core auto-refer
-	unmapped map[Symbol]bool // names explicitly ns-unmap'd — hidden from refers too
+	unmapped map[Symbol]bool // names explicitly ns-unmap'd — hidden from refers too; false while a lent refer shows them
+
+	// Entries of refers and aliases that are lent, by key. Guarded by mu.
+	lentRefers  map[Symbol]*lentEntry
+	lentAliases map[Symbol]*lentEntry
 
 	// meta is the namespace's metadata map (nil until first alter-meta!).
 	// Guarded by mu like the maps; read through Meta(), written through
@@ -166,10 +171,21 @@ func (n *Namespace) unmappedLocked(s Symbol) bool {
 
 // cacheAlias rewrites an alias to its freshly-resolved target. Extracted from
 // Lookup so the write is a single guarded op rather than inline under a read.
-func (n *Namespace) cacheAlias(s Symbol, target *Namespace) {
+// The alias can change between the two, so only what still is read, the
+// namespace that Lookup found, is replaced: in place or kept by a loan.
+func (n *Namespace) cacheAlias(s Symbol, read, target *Namespace) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	n.aliases[s] = target
+	if n.aliases[s] == read {
+		n.aliases[s] = target
+	}
+	if entry := n.lentAliases[s]; entry != nil {
+		for _, kept := range entry.kept {
+			if *kept == read {
+				*kept = target
+			}
+		}
+	}
 }
 
 // Exclude marks a symbol as excluded from clojure.core auto-refer.
@@ -478,8 +494,8 @@ func (n *Namespace) lookup(symbol Symbol, includePrivate bool) Value {
 			// load completed. Re-resolve by name so runtime loader can
 			// materialize the namespace on demand, then retry the symbol lookup.
 			if loaded := nsLookup(target.Name()); loaded != nil {
+				n.cacheAlias(sns, target, loaded)
 				target = loaded
-				n.cacheAlias(sns, loaded)
 				v = target.localVar(sym)
 			}
 		}
@@ -524,6 +540,107 @@ func (n *Namespace) lookup(symbol Symbol, includePrivate bool) Value {
 	return NIL
 }
 
+// lentEntry is a refer or an alias that LendRefer or LendAlias has replaced.
+type lentEntry struct {
+	restore func()    // puts back what was there before the first loan
+	loans   []*func() // each sets its own entry; the newest is in place
+
+	kept []**Namespace // what restore and the loans of an alias set, see cacheAlias
+}
+
+// lend sets an entry and returns the func that ends the loan. Loans of one
+// entry can end in any order. A real Refer or Alias drops the entry from lent,
+// so it stays. The caller holds n.mu.
+func (n *Namespace) lend(lent map[Symbol]*lentEntry, key Symbol, set, restore func()) func() {
+	entry := lent[key]
+	if entry == nil {
+		entry = &lentEntry{restore: restore}
+		lent[key] = entry
+	}
+	entry.loans = append(entry.loans, &set)
+	set()
+	return func() {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		if lent[key] != entry {
+			return
+		}
+		entry.loans = slices.DeleteFunc(entry.loans, func(loan *func()) bool { return loan == &set })
+		if len(entry.loans) > 0 {
+			(*entry.loans[len(entry.loans)-1])()
+			return
+		}
+		entry.restore()
+		delete(lent, key)
+	}
+}
+
+// LendRefer is Refer until the returned func is called. The compiler uses it
+// for names that a form refers only when it runs.
+func (n *Namespace) LendRefer(ns *Namespace, alias string, all bool) (giveBack func()) {
+	key := Symbol(ns.Name())
+	if alias != "" {
+		key = Symbol(alias)
+	}
+	var pub map[Symbol]*Var
+	if all {
+		pub = ns.PublicVars()
+	}
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.lentRefers == nil {
+		n.lentRefers = map[Symbol]*lentEntry{}
+	}
+	for sym := range pub {
+		if n.unmapped[sym] {
+			n.unmapped[sym] = false
+		}
+	}
+	before, had := n.refers[key]
+	end := n.lend(n.lentRefers, key, func() {
+		n.refers[key] = &Refer{ns: ns, all: all}
+	}, func() {
+		if had {
+			n.refers[key] = before
+		} else {
+			delete(n.refers, key)
+		}
+	})
+	return func() {
+		end()
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		if len(n.lentRefers) == 0 {
+			for sym := range n.unmapped {
+				n.unmapped[sym] = true
+			}
+		}
+	}
+}
+
+// LendAlias is Alias until the returned func is called. It does not warn: the
+// form warns when it runs.
+func (n *Namespace) LendAlias(alias Symbol, target *Namespace) (giveBack func()) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.lentAliases == nil {
+		n.lentAliases = map[Symbol]*lentEntry{}
+	}
+	before, had := n.aliases[alias]
+	giveBack = n.lend(n.lentAliases, alias, func() {
+		n.aliases[alias] = target
+	}, func() {
+		if had {
+			n.aliases[alias] = before
+		} else {
+			delete(n.aliases, alias)
+		}
+	})
+	entry := n.lentAliases[alias]
+	entry.kept = append(entry.kept, &before, &target)
+	return giveBack
+}
+
 // Refer installs a refer entry for ns into this namespace. An explicit
 // refer — :all here, or a later ReferList call — is how Clojure lets you
 // undo a prior ns-unmap: it clears the `unmapped` tombstone for any symbol
@@ -541,6 +658,7 @@ func (n *Namespace) Refer(ns *Namespace, alias string, all bool) {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	delete(n.lentRefers, Symbol(nom))
 	n.refers[Symbol(nom)] = &Refer{
 		all:  all,
 		ns:   ns,
@@ -560,6 +678,7 @@ func (n *Namespace) ReferList(ns *Namespace, symbols []Symbol) {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	delete(n.lentRefers, Symbol(ns.Name()))
 	n.refers[Symbol(ns.Name())] = &Refer{
 		ns:   ns,
 		all:  false,
@@ -592,6 +711,7 @@ func (n *Namespace) Alias(alias Symbol, target *Namespace) {
 			"WARNING: alias %s in namespace %s already points to %s, being repointed to %s\n",
 			string(alias), n.name, string(prev.Name()), string(target.Name()))
 	}
+	delete(n.lentAliases, alias)
 	n.aliases[alias] = target
 }
 
@@ -722,8 +842,10 @@ func (n *Namespace) ReferredVars() map[Symbol]*Var {
 		}
 	}
 	n.mu.RLock()
-	for sym := range n.unmapped {
-		delete(out, sym)
+	for sym, hidden := range n.unmapped {
+		if hidden {
+			delete(out, sym)
+		}
 	}
 	n.mu.RUnlock()
 	return out

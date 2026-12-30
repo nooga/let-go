@@ -19,13 +19,12 @@ import (
 
 // invokeMacro runs a macro expander with core/*macro-form* bound to the
 // call form, which defmacro exposes as &form. The expander sees the root's
-// bindings, except that *ns* is the namespace being compiled. Expansion is
-// synchronous so push/pop pair here.
+// bindings, or those of the compiled code when that code, as in a future,
+// binds *ns* itself. Expansion is synchronous so push/pop pair here.
 func (c *Context) invokeMacro(macroVar *vm.Var, callForm vm.Value, args []vm.Value) (vm.Value, error) {
 	ec := vm.RootExecContext
-	if c.bindsNS() {
-		ec = ec.Child()
-		ec.PushBinding(rt.CurrentNS, c.CurrentNS())
+	if c.execContext.HasBinding(rt.CurrentNS) {
+		ec = c.execContext
 	}
 	if mf := macroFormVar(); mf != nil {
 		ec.PushBinding(mf, callForm)
@@ -85,6 +84,8 @@ type Context struct {
 	taggedReaders      *TaggedReaderRegistry
 	dataReaderResolver taggedDataReaderResolver
 	execContext        *vm.ExecContext
+	nsBeforeInNS       *vm.Namespace // set by tryDetectInNS on the top-level context
+	giveBack           []func()      // ends the loans of trySimulateNsHelper, on the top-level context
 }
 
 func NewCompiler(consts *vm.Consts, ns *vm.Namespace) *Context {
@@ -133,7 +134,7 @@ func NewTransientCompiler(parent *vm.Consts, ns *vm.Namespace) *Context {
 // cannot alias each other's index space (Intern only reuses parent indices
 // below the child's base).
 func (c *Context) ChildForEval() *Context {
-	child := NewTransientCompiler(c.consts, c.CurrentNS())
+	child := NewTransientCompiler(c.consts, rt.CurrentNS.Root().(*vm.Namespace))
 	child.debug = c.debug
 	child.source = c.source
 	child.taggedReaders = c.taggedReaders
@@ -177,12 +178,6 @@ func (c *Context) setExecContext(ec *vm.ExecContext) *Context {
 	return c
 }
 
-// bindsNS reports whether the compiled code runs on a context, such as a
-// future's, that binds *ns* apart from the root.
-func (c *Context) bindsNS() bool {
-	return c.execContext != vm.RootExecContext && c.execContext.HasBinding(rt.CurrentNS)
-}
-
 func (c *Context) evaluationExecContext() *vm.ExecContext {
 	return execContextWithTaggedReaders(c.execContext, c.taggedReaders)
 }
@@ -202,10 +197,9 @@ func (c *Context) CurrentNS() *vm.Namespace {
 }
 
 func (c *Context) SetCurrentNS(ns *vm.Namespace) {
-	if c.bindsNS() {
-		c.execContext.SetBinding(rt.CurrentNS, ns)
+	if !c.execContext.SetBinding(rt.CurrentNS, ns) {
+		rt.CurrentNS.SetRoot(ns)
 	}
-	rt.CurrentNS.SetRoot(ns)
 }
 
 func (c *Context) Compile(s string) (chunk *vm.CodeChunk, err error) {
@@ -218,7 +212,7 @@ func (c *Context) Compile(s string) (chunk *vm.CodeChunk, err error) {
 	}
 	c.resetSP()
 	c.chunk = vm.NewCodeChunk(c.consts)
-	err = c.compileForm(o)
+	err = c.compileTopForm(o)
 	c.chunk.SetMaxStack(c.spMax)
 	if err != nil {
 		return nil, err
@@ -362,14 +356,38 @@ func (c *Context) compileMultiple(reader io.Reader, entry *entryFrameCall) (comp
 	return c.chunk, result, nil
 }
 
-// compileTopForm compiles a form that is run next. An in-ns inside the form
-// moves *ns* for the rest of its compilation. The caller's own binding is put
-// back afterwards, because it should move only when the in-ns runs.
+// compileTopForm compiles a form that is run next. The names of an ns form in
+// it are lent to the current namespace, and an in-ns in it moves *ns*, for the
+// rest of its compilation. Both are put back afterwards, because they should
+// change only when the form runs. An error leaves the root of *ns* moved, as if
+// the in-ns had run.
 func (c *Context) compileTopForm(o vm.Value) error {
-	if c.bindsNS() {
-		defer c.execContext.SetBinding(rt.CurrentNS, c.CurrentNS())
+	c.nsBeforeInNS, c.giveBack = nil, nil
+	compiled := false
+	defer func() {
+		for _, giveBack := range c.giveBack {
+			giveBack()
+		}
+		if c.nsBeforeInNS == nil {
+			return
+		}
+		if compiled {
+			c.SetCurrentNS(c.nsBeforeInNS)
+		} else {
+			c.execContext.SetBinding(rt.CurrentNS, c.nsBeforeInNS)
+		}
+	}()
+	err := c.compileForm(o)
+	compiled = err == nil
+	return err
+}
+
+// top returns the context of the top-level form that c is part of.
+func (c *Context) top() *Context {
+	for c.parent != nil {
+		c = c.parent
 	}
-	return c.compileForm(o)
+	return c
 }
 
 // omitTopLevelEntryCall removes only a call to the selected entry from a
@@ -2387,6 +2405,9 @@ func tryDetectInNS(c *Context, arg vm.Value) {
 	if ns == nil {
 		return
 	}
+	if top := c.top(); top.nsBeforeInNS == nil {
+		top.nsBeforeInNS = c.CurrentNS()
+	}
 	c.SetCurrentNS(ns)
 }
 
@@ -2424,7 +2445,8 @@ func trySimulateAlias(c *Context, lst vm.Seq) error {
 	if err != nil {
 		return c.compileError(err.Error())
 	}
-	c.CurrentNS().Alias(alias, target)
+	top := c.top()
+	top.giveBack = append(top.giveBack, c.CurrentNS().LendAlias(alias, target))
 	return nil
 }
 
@@ -2468,7 +2490,8 @@ func trySimulateRefer(c *Context, lst vm.Seq) error {
 	if err != nil {
 		return c.compileError(err.Error())
 	}
-	c.CurrentNS().Refer(target, aliasStr, all)
+	top := c.top()
+	top.giveBack = append(top.giveBack, c.CurrentNS().LendRefer(target, aliasStr, all))
 	return nil
 }
 
@@ -2550,7 +2573,8 @@ func trySimulateUse(c *Context, lst vm.Seq) error {
 		if err != nil {
 			return c.compileError(err.Error())
 		}
-		c.CurrentNS().Refer(target, "", true)
+		top := c.top()
+		top.giveBack = append(top.giveBack, c.CurrentNS().LendRefer(target, "", true))
 		uArgs = uArgs.Next()
 	}
 	return nil

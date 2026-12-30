@@ -75,6 +75,35 @@ func TestLoadReturnsCompileErrorWithoutPrinting(t *testing.T) {
 	}
 }
 
+// A source file and a bundled namespace both leave a bound caller as it was.
+// The file uses the caller's alias for another namespace.
+func TestLoadLeavesTheBoundCaller(t *testing.T) {
+	ctx := compiler.NewCompiler(vm.NewConsts(), rt.CoreNS)
+	caller, mine, other := rt.NS("bound-aliases"), rt.NS("alias-mine"), rt.NS("alias-other")
+	for _, name := range []string{"bound-aliases", "alias-mine", "alias-other", "alias-dep"} {
+		defer rt.RemoveNS(name)
+	}
+	caller.Alias("a", mine)
+	rt.CurrentNS.PushBinding(caller)
+	defer rt.CurrentNS.PopBinding()
+
+	r := NewNSResolver(ctx, nil)
+	src := "(ns alias-dep (:require [alias-other :as a]))"
+	dep, err := r.loadSource("alias-dep", strings.NewReader(src), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if caller.ResolveAlias("a") != mine || dep.ResolveAlias("a") != other {
+		t.Fatalf("alias a: caller %v, dependency %v", caller.ResolveAlias("a"), dep.ResolveAlias("a"))
+	}
+	if walk, err := r.LoadWithError("walk"); err != nil || walk.Name() != "walk" {
+		t.Fatalf("loaded %v, %v", walk, err)
+	}
+	if ctx.CurrentNS() != caller || rt.CurrentNS.Root() != rt.CoreNS {
+		t.Fatalf("after loading: *ns* = %v, root = %v", ctx.CurrentNS(), rt.CurrentNS.Root())
+	}
+}
+
 func TestLoadRestoresBoundNamespaceOnError(t *testing.T) {
 	ctx := compiler.NewCompiler(vm.NewConsts(), rt.CoreNS)
 	bound := rt.NS("bound-caller")
@@ -89,6 +118,35 @@ func TestLoadRestoresBoundNamespaceOnError(t *testing.T) {
 	}
 	if ctx.CurrentNS() != bound || rt.CurrentNS.Root() != rt.CoreNS {
 		t.Fatalf("after failed load: *ns* = %v, root = %v", ctx.CurrentNS(), rt.CurrentNS.Root())
+	}
+}
+
+func TestCompileNsFormBeforeItsFileLoads(t *testing.T) {
+	dir := t.TempDir()
+	for name, src := range map[string]string{
+		"cyclea":   "(ns cyclea (:require [cycleb :as o]))",
+		"cycleb":   "(ns cycleb (:require [cyclea :as o]))",
+		"fromfile": "(ns fromfile) (def v 1)",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name+".lg"), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		defer rt.RemoveNS(name)
+	}
+	ctx := compiler.NewCompiler(vm.NewConsts(), rt.CoreNS)
+	r := NewNSResolver(ctx, []string{dir})
+	prev := rt.GetNSLoader()
+	defer rt.SetNSLoader(prev)
+	rt.SetNSLoader(r)
+
+	if ns, err := r.LoadWithError("cyclea"); err == nil {
+		t.Fatalf("a cyclic require loaded %v", ns)
+	}
+	if _, _, err := ctx.CompileMultiple(strings.NewReader("(fn [] (ns fromfile)) (require 'fromfile)")); err != nil {
+		t.Fatal(err)
+	}
+	if rt.LookupNS("fromfile").LookupLocal("v") == nil {
+		t.Fatal("an ns form that never ran kept the file from loading")
 	}
 }
 

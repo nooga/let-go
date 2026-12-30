@@ -7845,11 +7845,11 @@ func CoreResolvef(ec *vm.ExecContext, vs ...vm.Value) (vm.Value, error) {
 	if !ok {
 		return vm.NIL, fmt.Errorf("resolve expected Symbol")
 	}
-	cns, ok := ec.Deref(CurrentNS).(*vm.Namespace)
-	if !ok || cns == nil {
-		return vm.NIL, fmt.Errorf("resolve expected *ns* to be a Namespace")
+	cns := ec.Deref(CurrentNS).(*vm.Namespace)
+	if v := cns.Lookup(sym); v != vm.NIL {
+		return v, nil
 	}
-	return cns.Lookup(sym), nil
+	return vm.NIL, nil
 }
 
 //lg:native

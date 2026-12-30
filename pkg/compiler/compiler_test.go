@@ -172,3 +172,23 @@ func TestExpanderEntersNamespaceUnderBoundRoot(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Equal(t, vm.Keyword("bound-root-entered/k"), got)
 }
+
+// Compiling does not move *ns*. An in-ns moves it when it runs. After an error
+// in a later form of the do, *ns* is where the in-ns would have put it.
+func TestCompileLeavesTheCurrentNamespace(t *testing.T) {
+	c := NewCompiler(vm.NewConsts(), rt.CoreNS)
+	_, err := c.Compile("(do (in-ns 'compile-error) (missing))")
+	assert.Error(t, err)
+	assert.Equal(t, "compile-error", c.CurrentNS().Name())
+
+	c.SetCurrentNS(rt.CoreNS)
+	_, err = c.Compile("(do (in-ns 'compiled-only) 1)")
+	assert.NoError(t, err)
+	assert.Equal(t, rt.CoreNS, c.CurrentNS())
+
+	bound := rt.NS("bound-root-host")
+	rt.CurrentNS.PushBinding(bound)
+	defer rt.CurrentNS.PopBinding()
+	assert.Equal(t, bound, c.ChildForEval().CurrentNS())
+	assert.Equal(t, vm.Value(rt.CoreNS), rt.CurrentNS.Root())
+}
