@@ -16,19 +16,21 @@ import (
 // uses `class` in a countability check; borkdude.dynaload expands `locking` to
 // monitor-enter/exit), but each is a general, standalone clojure.core addition.
 func installCoreCompatFns(ns *vm.Namespace) {
-	// indexed? — true iff the value is positionally indexed (vectors). Matches
-	// Clojure's (instance? clojure.lang.Indexed x): strings are positionally
-	// accessible in let-go (vm.Indexed) but are NOT clojure.lang.Indexed, so
-	// exclude them.
+	// indexed? — true iff the value implements Clojure's clojure.lang.Indexed
+	// (vectors, map entries, transient vectors, and array chunks). Excludes
+	// strings, ranges, typed arrays, and vector/array seqs, which implement
+	// vm.Indexed internally for fast positional access but are not Indexed in
+	// Clojure.
 	ns.Def("indexed?", mustWrap(func(vs []vm.Value) (vm.Value, error) {
 		if len(vs) != 1 {
 			return vm.NIL, fmt.Errorf("indexed? expects 1 arg")
 		}
-		if _, isStr := vs[0].(vm.String); isStr {
+		switch vs[0].(type) {
+		case vm.ArrayVector, vm.PersistentVector, vm.MapEntry, *vm.TransientVector, *vm.ArrayChunk:
+			return vm.TRUE, nil
+		default:
 			return vm.FALSE, nil
 		}
-		_, ok := vs[0].(vm.Indexed)
-		return vm.Boolean(ok), nil
 	}))
 
 	// class — alias of `type`. Clojure's class/type differ on primitives, but

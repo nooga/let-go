@@ -75,7 +75,40 @@
     (is (coll? #{})))
   
   (testing "seq?"
-    (is (seq? '(1 2)))))  ; vectors are not seqs
+    (is (seq? '(1 2))))  ; vectors are not seqs
+
+  (testing "indexed? and counted? lattice"
+    (is (indexed? [1 2]))
+    (is (indexed? (vec (range 40))))
+    (is (indexed? (first {:a 1})))
+    (is (not (indexed? (seq [1 2]))))
+    (is (not (indexed? (seq (vec (range 40))))))
+    (is (not (indexed? '(1 2))))
+    (is (not (indexed? {:a 1})))
+    (is (not (indexed? (sorted-map :a 1))))
+    (is (not (indexed? #{1 2})))
+    (is (not (indexed? (sorted-set 1 2))))
+    (is (not (indexed? (range 5))))
+    (is (not (indexed? "abc")))
+    (is (not (indexed? nil)))
+
+    (is (counted? [1 2]))
+    (is (counted? (vec (range 40))))
+    (is (counted? (seq [1 2])))
+    (is (counted? (seq (vec (range 40)))))
+    (is (counted? '(1 2)))
+    (is (counted? '()))
+    (is (counted? {:a 1}))
+    (is (counted? (sorted-map :a 1)))
+    (is (counted? #{1 2}))
+    (is (counted? (sorted-set 1 2)))
+    (is (counted? (first {:a 1})))
+    (is (counted? (range 5)))
+    (is (not (counted? (range))))
+    (is (not (counted? (lazy-seq [1 2]))))
+    (is (not (counted? (cons 1 [2]))))
+    (is (not (counted? "abc")))
+    (is (not (counted? nil)))))
 
 (deftest equality-predicates
   (testing "= and not="
