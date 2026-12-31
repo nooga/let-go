@@ -16,8 +16,8 @@ import (
 
 // The native capture backend, linked by the same audio_oto tag as output:
 // go-mic captures without cgo, in shared mode, from the default input device
-// at its own rate. DRAFT: go-mic has a macOS backend only so far; elsewhere
-// audio/listen throws mic.ErrUnsupported.
+// at its own rate. go-mic has macOS and Linux backends; elsewhere, Windows
+// included, audio/listen throws mic.ErrUnsupported.
 type micIn struct {
 	mu      sync.Mutex
 	started bool
