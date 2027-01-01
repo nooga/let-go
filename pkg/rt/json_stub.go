@@ -21,6 +21,8 @@ import (
 	"github.com/nooga/let-go/pkg/vm"
 )
 
+const jsonOmissionTag = "lg_no_json"
+
 var errNoJSON = fmt.Errorf("JSON and transit need encoding/json, which this build omits (lg_no_json)")
 
 func JSONEncodeArgs(args []vm.Value) (string, error)    { return "", errNoJSON }

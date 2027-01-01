@@ -535,6 +535,16 @@ func RequireNS(name string) (*vm.Namespace, error) {
 		if loadErr != nil {
 			return nil, loadErr
 		}
+		var tag string
+		switch canonical {
+		case "json", "transit":
+			tag = jsonOmissionTag
+		case "http":
+			tag = httpOmissionTag
+		}
+		if tag != "" {
+			return nil, fmt.Errorf("namespace %s is not available: this binary was built with -tags %s", name, tag)
+		}
 		return nil, fmt.Errorf("unable to load namespace %s", name)
 	}
 	return ns, nil
