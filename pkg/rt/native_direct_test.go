@@ -1,6 +1,9 @@
 package rt
 
-import "testing"
+import (
+	"reflect"
+	"testing"
+)
 
 func TestNativeRegistryRegisterAndLookup(t *testing.T) {
 	RegisterNativeModule(&NativeModule{
@@ -20,6 +23,24 @@ func TestNativeRegistryRegisterAndLookup(t *testing.T) {
 	if AllNativeModules()["test.ns.unique1"] == nil {
 		t.Fatal("module not in AllNativeModules snapshot")
 	}
+}
+
+func TestBuiltinsOverrideGeneratedPrimitives(t *testing.T) {
+	for _, mod := range LookupNativeModule("clojure.core") {
+		if mod.GoPkg != "github.com/nooga/let-go/pkg/rt/builtins" {
+			continue
+		}
+		if _, ok := mod.Fns["vector"]; !ok {
+			t.Fatal("builtins module missing vector")
+		}
+		for name, want := range mod.Fns {
+			if got := LookupNativeDirect("clojure.core", name); !reflect.DeepEqual(got, &want) {
+				t.Errorf("%s: got %+v, want builtin %+v", name, got, want)
+			}
+		}
+		return
+	}
+	t.Fatal("builtins module missing from clojure.core")
 }
 
 func TestNativeModulesToLispShape(t *testing.T) {

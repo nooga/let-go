@@ -517,6 +517,9 @@ func Noop(v vm.Value) (vm.Value, error) { return v, nil }
 		t.Fatal(err)
 	}
 	got := string(data)
+	if !strings.Contains(got, `"noop":`) {
+		t.Fatalf("expected noop binding, got:\n%s", got)
+	}
 	if !strings.Contains(got, "package primitives") {
 		t.Fatalf("expected `package primitives` from the source clause, got:\n%s", got)
 	}
