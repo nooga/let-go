@@ -2322,3 +2322,29 @@ func TestLowerGoLinksSiblingsDirectlyExceptRedefAndDynamic(t *testing.T) {
 		}
 	}
 }
+
+// #1182: Go may fuse a float64 multiply and add into one multiply-add (arm64
+// does, across statements too), rounding once where the VM rounds twice. A
+// lowered float64 product is wrapped in float64(...), which rounds it and
+// forbids the fusion; an int64 product is left as it is.
+func TestLowerGoFloatProductIsRoundedBeforeUse(t *testing.T) {
+	ensureLoader()
+
+	fn := buildLispIR(t, `(defn madd ^double [^double x ^double y ^double acc] (+ (* x y) acc))`)
+	optimizeLispIR(t, fn)
+	result := lowerGo(t, fn, ":strict")
+	if got := result.ValueAt(vm.Keyword("status")); got != vm.Keyword("lowered") {
+		t.Fatalf("expected :lowered, got %v (reason=%v)", got, result.ValueAt(vm.Keyword("reason")))
+	}
+	rendered := bindAndRenderGoDecl(t, result)
+	if !regexp.MustCompile(`float64\(\w+ \* \w+\)`).MatchString(rendered) {
+		t.Fatalf("expected the float64 product wrapped in float64(...), got:\n%s", rendered)
+	}
+
+	fn = buildLispIR(t, `(defn imul ^long [^long a ^long b] (* a b))`)
+	optimizeLispIR(t, fn)
+	rendered = bindAndRenderGoDecl(t, lowerGo(t, fn, ":strict"))
+	if strings.Contains(rendered, "float64(") {
+		t.Fatalf("an int64 product was wrapped in float64(...):\n%s", rendered)
+	}
+}
