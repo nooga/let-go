@@ -31,3 +31,17 @@ github.com/nooga/let-go/pkg/vm.(*NativeFn).Invoke(...)
 	}
 	t.Logf("\n%s", out)
 }
+
+func TestFormatErrorStackTraceLayout(t *testing.T) {
+	err := &ExecutionError{message: "calling load-user", cause: &ExecutionError{
+		message: "calling parse-age", cause: &ExecutionError{
+			message: "calling throw", cause: NewTypeError(NIL, "boom", nil),
+		},
+	}}
+	out := FormatError(err)
+	want := " at throw (<unknown>)\n    parse-age (<unknown>)\n    load-user (<unknown>)\n"
+	_, trace, ok := strings.Cut(out, "stack trace:"+ansiReset+"\n")
+	if !ok || trace != want {
+		t.Fatalf("stack trace = %q, want %q; full output:\n%s", trace, want, out)
+	}
+}
