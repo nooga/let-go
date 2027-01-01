@@ -1,6 +1,6 @@
 ---
 status: active
-last-verified: 2026-09-07
+last-verified: 2026-12-30
 authoritative-for:
   - contributor-workflow
   - ci-gates-map
@@ -105,6 +105,7 @@ cannot be trusted to regenerate: [`regenerating-generated-artifacts.md`](regener
 | `generated-artifacts` | every generated artifact in lockstep with source | `make check-generated` |
 | `docs-frontmatter` | changed docs have well-formed frontmatter (PRs only) | `python3 scripts/docs_frontmatter_hook.py --check docs/...` |
 | `docs-status` | judgement-layer docs report when a PR touches docs (report only) | `python3 scripts/docs_status.py` |
+| `quality` | complexity, duplication and comment-lint change against the PR base when a PR touches `.lg`, `.go` or the Makefile (report only) | `QUALITY_BASE=<rev> make quality` |
 
 Perf workflows (`perf-pr.yml` and siblings) are opt-in via the `perf` label or
 manual dispatch; see [`perf/ratchet.md`](perf/ratchet.md).

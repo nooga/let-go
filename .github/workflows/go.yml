@@ -494,6 +494,56 @@ jobs:
             echo "::warning title=docs-status::${headline} — see the run summary"
           fi
 
+  # Non-blocking code-quality delta on PRs that touch .lg, .go or the Makefile: runs
+  # `make quality` against the PR's base and writes the before/after report to
+  # the run's step summary, plus a one-line annotation. The numbers
+  # are reviewer signals, not gates, so a worse score never fails the build.
+  quality:
+    name: quality (report)
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    timeout-minutes: 20
+    steps:
+      # Full history: the base side is read from Git, and the defects term
+      # counts fix commits.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      # The checkout is the PR merged into its base, so HEAD^1 is that base.
+      - name: Report quality delta when this PR touches code
+        run: |
+          if git diff --quiet HEAD^1 HEAD -- '*.lg' '*.go' Makefile; then
+            echo "No .lg, .go or Makefile changes in this PR; skipping quality report."
+            exit 0
+          fi
+          if ! QUALITY_BASE=$(git rev-parse HEAD^1) timeout 15m make -s quality > quality.txt; then
+            cat quality.txt
+            echo "::warning title=quality::the quality report did not complete; see the job log"
+            exit 0
+          fi
+          {
+            echo '## quality report'
+            echo
+            echo 'Code quality before and after this PR. Lower is better.'
+            echo 'Non-blocking: reviewer signals, not gate failures.'
+            echo
+            echo '```'
+            sed -n '/^base /,$p' quality.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          erosion=$(awk '$1 == "erosion" { print $2 " -> " $3 " (" $4 ")"; exit }' quality.txt)
+          # Erosion is a whole-tree share, so one PR rarely moves it. Name the
+          # functions over complexity 10 that this PR adds or makes more complex.
+          worse=$(awk '$2 == "form" && match($0, /new=[0-9-]+ cc=[0-9]+/) && (/ unpaired / || / cc \+[0-9]/) {
+            cc = substr($0, RSTART, RLENGTH); sub(/.*cc=/, "", cc)
+            if (cc + 0 > 10) printf "%s%s (cc %s)", (n++ ? ", " : ""), $4, cc
+          }' quality.txt)
+          echo "::notice title=quality::erosion ${erosion}; over complexity 10 and added or worse: ${worse:-none}; see the run summary"
+
   # Bootstrap-parity gate (deferred — runs as 'make parity-full' locally).
   # Until parity-full is wired as a CI job, `make check-generated` protects
   # the artifacts parity-full depends on.
