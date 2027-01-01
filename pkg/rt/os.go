@@ -54,6 +54,7 @@ func installOsNS() {
 			return vm.NIL, fmt.Errorf("os/exit expected Int")
 		}
 		RunExitHooks() // flush profiling etc.; os.Exit skips deferred funcs
+		flushHostOutput()
 		os.Exit(int(code))
 		return vm.NIL, nil
 	})

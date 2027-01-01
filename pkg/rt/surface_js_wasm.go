@@ -40,6 +40,7 @@ func (HostSurface) Present(rgba []byte, w, h int) {
 	// PNG: this is the throughput reason graphics needs a buffer seam (#255).
 	arr := js.Global().Get("Uint8Array").New(len(rgba))
 	js.CopyBytesToJS(arr, rgba)
+	flushHostOutput()
 	fn.Invoke(arr, w, h)
 }
 

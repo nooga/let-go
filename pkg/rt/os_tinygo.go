@@ -34,6 +34,7 @@ func installOsNS() {
 		if !ok {
 			return vm.NIL, fmt.Errorf("os/exit expected Int")
 		}
+		flushHostOutput()
 		os.Exit(int(code))
 		return vm.NIL, nil
 	})
