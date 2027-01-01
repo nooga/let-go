@@ -961,9 +961,9 @@ type profile struct {
 // prFastFilter selects the stable VM micro-benchmark families for the PR gate,
 // at family granularity — no '/', so go test's segment matching stays simple
 // and the whole set is one pkg/vm job. It includes the anchor so normalization
-// works from that one job, and leaves out the sub-nanosecond families
-// (StackOps, IsTruthy, ConsCreation) and *Parallel variants, whose runner
-// jitter swamps any real signal.
+// works from that one job. It excludes StackOps, IsTruthy and ConsCreation,
+// which measured under a nanosecond when the profile was added. It also
+// excludes *Parallel variants, whose runner jitter swamps any real signal.
 const prFastFilter = `^Benchmark(RatchetAnchor|FrameDispatch|FrameAlloc|FuncInvoke|MultiArity|VariadicInvoke|StructToRecord|RecordToStructFastPath|RecordToStructSlowPath|VarDerefRoot|VarDerefBound|MapAssoc|SeqIteration|VectorConj|VectorCreation)$`
 
 var profiles = map[string]profile{

@@ -340,16 +340,19 @@ func BenchmarkIsTruthy(b *testing.B) {
 // Cons cell creation — hot in lazy seq chains
 // ============================================================================
 
+// consSink makes each cell escape so the benchmark measures its allocation.
+var consSink Seq
+
 func BenchmarkConsCreation(b *testing.B) {
 	val := Int(42)
 	b.Run("NewCons", func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
-			NewCons(val, nil)
+			consSink = NewCons(val, nil)
 		}
 	})
 	b.Run("ListCons", func(b *testing.B) {
 		for i := 0; i < b.N; i++ {
-			EmptyList.Cons(val)
+			consSink = EmptyList.Cons(val)
 		}
 	})
 }
