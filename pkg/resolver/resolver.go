@@ -201,7 +201,9 @@ func (r *NSResolver) LoadWithError(name string) (*vm.Namespace, error) {
 	}
 	if source := r.SourcePath(name); source != "" {
 		r.cloading[name] = true
+		endOverrides := rt.BeginGoOverrideLoad(name)
 		lns, err := r.loadFile(source)
+		endOverrides()
 		delete(r.cloading, name)
 		if err != nil {
 			return nil, err
@@ -294,7 +296,9 @@ func (r *NSResolver) loadEmbedded(name string) (*vm.Namespace, error) {
 	}
 	r.cloading[name] = true
 	defer delete(r.cloading, name)
+	endOverrides := rt.BeginGoOverrideLoad(name)
 	ns, err := r.loadSource("<embedded:"+name+">", stdstrings.NewReader(src), false)
+	endOverrides()
 	if err != nil {
 		return nil, err
 	}
@@ -309,6 +313,7 @@ func (r *NSResolver) execPrecompiled(name string, chunk *vm.CodeChunk) (*vm.Name
 	defer delete(r.cloading, name)
 
 	ons := r.ctx.CurrentNS()
+	endOverrides := rt.BeginGoOverrideLoad(name)
 	err := vm.WithTypeScope(compiler.PrecompiledTypeScope(), func() error {
 		f := vm.NewFrame(chunk, nil)
 		f.SetExecContext(r.ctx.EvaluationExecContext())
@@ -316,6 +321,7 @@ func (r *NSResolver) execPrecompiled(name string, chunk *vm.CodeChunk) (*vm.Name
 		vm.ReleaseFrame(f)
 		return err
 	})
+	endOverrides()
 	if err != nil {
 		r.ctx.SetCurrentNS(ons)
 		// Wrap with vm.ExecutionError, not fmt.Errorf: FormatError walks the

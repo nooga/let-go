@@ -1383,6 +1383,9 @@ func (f *Frame) runLoopInner(state *frameRunState, entering bool) (Value, error)
 			// load-bearing — core test.lg's run-tests set!s *report-counters*
 			// etc. at the root with no surrounding binding.
 			if !f.ec.setBinding(varrd, val) {
+				if DefRootHook != nil {
+					val = DefRootHook(varrd, val)
+				}
 				varrd.SetRoot(val)
 			}
 			// Arm frame tracing when *lg-trace* is set truthy (pointer-compared;

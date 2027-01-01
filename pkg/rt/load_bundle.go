@@ -71,7 +71,9 @@ func loadBundle(ec *vm.ExecContext, path string) (vm.Value, error) {
 			continue
 		}
 		forgetBundleNamespace(resolveNSAlias(name))
+		endOverrides := BeginGoOverrideLoad(name)
 		v, err := runUnitChunkValue(ec, unit, chunk)
+		endOverrides()
 		if err != nil {
 			return nil, fmt.Errorf("loading namespace %s: %w", name, err)
 		}
