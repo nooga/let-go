@@ -333,6 +333,12 @@ func TestRunner(t *testing.T) {
 			return nil
 		}
 		t.Run(name, func(t *testing.T) {
+			if testing.Short() {
+				switch path {
+				case "quality_cli_test.lg", "ir_differential_test.lg", "quality_delta_test.lg":
+					t.Skip("slow corpus file runs in the non-short suite")
+				}
+			}
 			ok, msg := runFileTests(path)
 			assert.True(t, ok, "some tests failed in "+name+": "+msg)
 		})

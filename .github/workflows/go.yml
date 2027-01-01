@@ -96,13 +96,53 @@ jobs:
       # per-package timeout is here to stop a hung test: package `test` took
       # 47s in this step on 2026-12-12, and it grows with the .lg corpus.
       - name: Test with bundled bytecode stdlib
-        run: go test -short -v -timeout 180s ./... -skip TestClojureTestSuite
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/short.log"
+          go test -short -v -timeout 180s ./... -skip TestClojureTestSuite | tee "$log"
+          diff <(printf '%s\n' ir_differential_test.lg quality_cli_test.lg quality_delta_test.lg) \
+            <(sed -nE 's/^    --- SKIP: TestRunner\/([^ ]+) .*/\1/p' "$log" | LC_ALL=C sort)
+          grep -q '^    --- PASS: TestRunner/array_test\.lg ' "$log"
+          duration=$(sed -nE 's/^--- PASS: TestRunner \(([0-9]+\.[0-9]+s)\)$/\1/p' "$log")
+          test -n "$duration"
+          echo "TestRunner (bundled bytecode stdlib, -short): $duration" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Slow corpus files with bundled bytecode stdlib
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/slow.log"
+          go test -count=1 -v -timeout 180s ./test -run '^TestRunner$/^(quality_cli_test|ir_differential_test|quality_delta_test)\.lg$' | tee "$log"
+          for name in quality_cli_test ir_differential_test quality_delta_test; do
+            grep -q "^    --- PASS: TestRunner/${name}\\.lg " "$log"
+          done
 
       - name: Clojure compatibility test suite with bundled bytecode stdlib
         run: go test ./test/ -count=1 -run TestClojureTestSuite -v
 
       - name: Test with source stdlib bootstrap
-        run: go test -tags bootstrap -short -v -timeout 180s ./... -skip TestClojureTestSuite
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/short.log"
+          go test -tags bootstrap -short -v -timeout 180s ./... -skip TestClojureTestSuite | tee "$log"
+          diff <(printf '%s\n' ir_differential_test.lg quality_cli_test.lg quality_delta_test.lg) \
+            <(sed -nE 's/^    --- SKIP: TestRunner\/([^ ]+) .*/\1/p' "$log" | LC_ALL=C sort)
+          grep -q '^    --- PASS: TestRunner/array_test\.lg ' "$log"
+          duration=$(sed -nE 's/^--- PASS: TestRunner \(([0-9]+\.[0-9]+s)\)$/\1/p' "$log")
+          test -n "$duration"
+          echo "TestRunner (source stdlib bootstrap, -short): $duration" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Slow corpus files with source stdlib bootstrap
+        shell: bash
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/slow.log"
+          go test -tags bootstrap -count=1 -v -timeout 180s ./test -run '^TestRunner$/^(quality_cli_test|ir_differential_test|quality_delta_test)\.lg$' | tee "$log"
+          for name in quality_cli_test ir_differential_test quality_delta_test; do
+            grep -q "^    --- PASS: TestRunner/${name}\\.lg " "$log"
+          done
 
       - name: Clojure compatibility test suite with source stdlib bootstrap
         run: go test -tags bootstrap ./test/ -count=1 -run TestClojureTestSuite -v
