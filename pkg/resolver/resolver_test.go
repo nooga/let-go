@@ -78,6 +78,7 @@ func TestLoadReturnsCompileErrorWithoutPrinting(t *testing.T) {
 func TestRequireGeneratedPrimitiveSibling(t *testing.T) {
 	prev := rt.GetNSLoader()
 	defer rt.SetNSLoader(prev)
+	defer rt.CurrentNS.SetRoot(rt.CurrentNS.Root())
 
 	ctx := compiler.NewCompiler(vm.NewConsts(), rt.NS("user"))
 	rt.SetNSLoader(NewNSResolver(ctx, nil))
