@@ -8878,6 +8878,25 @@ func CoreIsReversible(vs ...vm.Value) (vm.Value, error) {
 }
 
 //lg:native
+//lg:name counted?
+func CoreIsCounted(vs ...vm.Value) (vm.Value, error) {
+	if len(vs) != 1 {
+		return vm.NIL, fmt.Errorf("counted? expects 1 arg")
+	}
+	switch vs[0].(type) {
+	case vm.ArrayVector, vm.PersistentVector, *vm.TransientVector,
+		vm.Map, *vm.PersistentMap, *vm.SortedMap, *vm.TransientMap, *vm.Record, vm.MapEntry,
+		vm.Set, *vm.PersistentSet, *vm.SortedSet, *vm.TransientSet,
+		*vm.List, *vm.PersistentQueue,
+		*vm.ArrayVectorSeq, *vm.PersistentVectorSeq, *vm.MapSeq,
+		*vm.Range, *vm.ArrayChunk, *vm.ChunkBuffer:
+		return vm.TRUE, nil
+	default:
+		return vm.FALSE, nil
+	}
+}
+
+//lg:native
 //lg:name rseq
 func CoreRseqf(vs ...vm.Value) (vm.Value, error) {
 	if len(vs) != 1 {

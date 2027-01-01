@@ -319,7 +319,7 @@
 (defn string? [x] (= (type x) (type "")))
 ;; set? is a native builtin (handles sorted variants)
 ;; sorted? and reversible? are native builtins
-(defn counted? [x] (or (vector? x) (map? x) (set? x) (list? x) (nil? x)))
+;; counted? is a native builtin (handles counted collections, ranges, and vector/map seqs)
 ;; number? is a native builtin that handles Int and Float
 
 (defn empty? [x] (not (seq x)))
@@ -2143,8 +2143,7 @@
   ([k x y & more]
    (reduce #(max-key k %1 %2) (max-key k x y) more)))
 
-(defn counted? [coll]
-  (or (vector? coll) (map? coll) (set? coll) (list? coll)))
+;; counted? is a native builtin registered in pkg/rt/lang.go
 
 (defn associative? [coll]
   (or (vector? coll) (map? coll)))
