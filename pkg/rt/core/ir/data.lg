@@ -364,13 +364,13 @@
   (vec (map bit-or bs1 bs2)))
 
 ;; Iterate set bits and call (f bit-index). Word-at-a-time scan
-;; using low-bit isolation: lowest set bit is (bit-and w (- w)).
+;; using low-bit isolation. Negation must wrap for a lone sign bit.
 (defn- bs-for-each [bs f]
   (loop [wi 0]
     (when (< wi (count bs))
       (loop [w (nth bs wi)]
         (when (not= w 0)
-          (let [lo  (bit-and w (- w))
+          (let [lo  (bit-and w (unchecked-negate w))
                 ;; bit position of lo within the word: trailing zeros.
                 ;; let-go has no native ctz, so use a small loop.
                 ;; (Most words have 0-2 bits, so this is short.)
