@@ -1,3 +1,5 @@
+//go:build !lg_no_json
+
 /*
  * Copyright (c) 2026 Matt Parrett
  * SPDX-License-Identifier: MIT

@@ -17,6 +17,8 @@ import (
 	"github.com/nooga/let-go/pkg/vm"
 )
 
+const jsonOmissionTag = ""
+
 // decodeJSON parses one JSON value with UseNumber, so numbers reach toValue as
 // their literal text. json.Unmarshal into any yields float64 for every number,
 // which has already rounded integers above 2^53 before anything can convert

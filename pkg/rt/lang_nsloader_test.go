@@ -109,3 +109,16 @@ func TestRequireNSPreservesLoaderError(t *testing.T) {
 		t.Fatalf("RequireNS error = %v, want original %v", err, boom)
 	}
 }
+
+func checkOmittedNamespace(t *testing.T, name, tag string) {
+	t.Helper()
+	defer SetNSLoader(GetNSLoader())
+	defer RemoveNS(name)
+	SetNSLoader(fnNSLoader(func(string) *vm.Namespace { return nil }))
+
+	ns, err := RequireNS(name)
+	want := "namespace " + name + " is not available: this binary was built with -tags " + tag
+	if ns != nil || err == nil || err.Error() != want {
+		t.Errorf("RequireNS(%q) = (%v, %v), want (nil, %q)", name, ns, err, want)
+	}
+}
