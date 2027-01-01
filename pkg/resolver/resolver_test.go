@@ -75,6 +75,23 @@ func TestLoadReturnsCompileErrorWithoutPrinting(t *testing.T) {
 	}
 }
 
+func TestRequireGeneratedPrimitiveSibling(t *testing.T) {
+	prev := rt.GetNSLoader()
+	defer rt.SetNSLoader(prev)
+	defer rt.CurrentNS.SetRoot(rt.CurrentNS.Root())
+
+	ctx := compiler.NewCompiler(vm.NewConsts(), rt.NS("user"))
+	rt.SetNSLoader(NewNSResolver(ctx, nil))
+	_, got, err := ctx.CompileMultiple(strings.NewReader(
+		`(require 'clojure.string) (clojure.string/join "-" [(clojure.string/upper-case "a") "b"])`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != vm.String("A-b") {
+		t.Fatalf("clojure.string/join after require = %v, want A-b", got)
+	}
+}
+
 func TestRequirePropagatesTaggedReaderRegistry(t *testing.T) {
 	const nsName = "pr770-registry-dep"
 	dir := t.TempDir()
