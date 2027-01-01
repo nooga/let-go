@@ -327,6 +327,7 @@ func postCoreInit() {
 			return vm.NIL, fmt.Errorf("read-string: expected String, got %T", vs[0])
 		}
 		reader := newDataReaderWithResolvers(strings.NewReader(string(s)), "<read-string>", taggedReadersFromExecContext(ec), execContextDataReaderResolver(ec))
+		reader.execContext = ec
 		return reader.ReadSkipNoValue()
 	})
 	coreNS := rt.NS(rt.NameCoreNS)
@@ -394,6 +395,7 @@ func postCoreInit() {
 			return vm.NIL, fmt.Errorf("read-all-string: expected String, got %T", vs[0])
 		}
 		reader := newDataReaderWithResolvers(strings.NewReader(string(s)), "<read-all-string>", taggedReadersFromExecContext(ec), execContextDataReaderResolver(ec))
+		reader.execContext = ec
 		return readAllForms(reader)
 	})
 	rasVar := coreNS.LookupOrAdd(vm.Symbol("read-all-string"))
@@ -413,6 +415,7 @@ func postCoreInit() {
 			return vm.NIL, fmt.Errorf("read-code-string: expected String, got %T", vs[0])
 		}
 		reader := newLispReaderWithResolvers(strings.NewReader(string(s)), "<read-code-string>", taggedReadersFromExecContext(ec), execContextDataReaderResolver(ec))
+		reader.execContext = ec
 		return reader.ReadSkipNoValue()
 	})
 	coreNS.LookupOrAdd(vm.Symbol("read-code-string")).(*vm.Var).SetRoot(readCodeStringFn)
@@ -425,6 +428,7 @@ func postCoreInit() {
 			return vm.NIL, fmt.Errorf("read-all-code-string: expected String, got %T", vs[0])
 		}
 		reader := newLispReaderWithResolvers(strings.NewReader(string(s)), "<read-all-code-string>", taggedReadersFromExecContext(ec), execContextDataReaderResolver(ec))
+		reader.execContext = ec
 		return readAllForms(reader)
 	})
 	coreNS.LookupOrAdd(vm.Symbol("read-all-code-string")).(*vm.Var).SetRoot(readAllCodeStringFn)
@@ -440,19 +444,16 @@ func postCoreInit() {
 		}
 		// The loaded code runs in the caller's namespace, and *ns* is restored
 		// when it returns, as in Clojure: an in-ns inside the string holds for
-		// the rest of that string only. NewCompiler sets the *ns* root, so the
-		// root is what gets restored here; a caller's thread binding of *ns* is
-		// read for compilation but never written into the root.
-		ns := ec.Deref(rt.CurrentNS).(*vm.Namespace)
-		prevRoot := rt.CurrentNS.Root()
-		defer rt.CurrentNS.SetRoot(prevRoot)
+		// the rest of that string only. NewCompiler sets the *ns* root, so it
+		// gets the root; a caller's thread binding of *ns* is read from ec.
 		// Per-call transient compiler, like Eval: constants the loaded code
 		// introduces (e.g. regex literals) die with its chunks instead of
 		// rooting the process-global pool on every call.
-		c := NewTransientCompiler(consts, ns)
+		c := NewTransientCompiler(consts, rt.CurrentNS.Root().(*vm.Namespace))
 		c.SetTaggedReaders(taggedReadersFromExecContext(ec))
 		c.setDataReaderResolver(execContextDataReaderResolver(ec))
 		c.setExecContext(ec)
+		defer c.SetCurrentNS(c.CurrentNS())
 		_, out, err := c.CompileMultiple(strings.NewReader(string(s)))
 		if err != nil {
 			return vm.NIL, err
@@ -471,17 +472,17 @@ func postCoreInit() {
 		if len(vs) != 1 {
 			return vm.NIL, nil
 		}
-		ns := ec.Deref(rt.CurrentNS).(*vm.Namespace)
 		// Per-call transient compiler (see Eval): a form passed to eval interns
 		// its constants into a pool owned by this one chunk, not the global pool.
-		c := NewTransientCompiler(consts, ns)
+		// It gets the *ns* root, as in load-string.
+		c := NewTransientCompiler(consts, rt.CurrentNS.Root().(*vm.Namespace))
 		c.SetTaggedReaders(taggedReadersFromExecContext(ec))
 		c.setDataReaderResolver(execContextDataReaderResolver(ec))
 		c.setExecContext(ec)
 		c.source = "<eval>"
 		c.chunk = vm.NewCodeChunk(c.consts)
 		c.resetSP()
-		if err := c.compileForm(vs[0]); err != nil {
+		if err := c.compileTopForm(vs[0]); err != nil {
 			return vm.NIL, err
 		}
 		c.chunk.SetMaxStack(c.spMax)

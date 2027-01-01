@@ -22,9 +22,10 @@ import (
 func TestDeftypeParamLoweringTypeChecks(t *testing.T) {
 	ensureLoader()
 
-	// The forms stay in the current namespace: under -tags gogen_ir, resolve
-	// reads *ns*'s root and ignores lower-ns-to-go's binding of it.
+	// Lower from a different namespace so sibling references depend on
+	// lower-ns-to-go's binding of *ns*.
 	v := runLispExpr(t, `
+      (ns dfpt)
       (deftype Pt3 [px py])
       (defrecord R [px])
       (defn get-px [p] (. p px))
@@ -39,7 +40,8 @@ func TestDeftypeParamLoweringTypeChecks(t *testing.T) {
       (defn loop-field [p] (if (. p py) (recur (. p py)) (. p px)))
       (defn unowned [p] (if (. p px) (. p px) (. p zz)))
       (defn rebound [p c] (let [q (if c p nil)] (. q py)))
-      (ir.passes.pipeline/lower-ns-to-go "dfpt" (ns-name *ns*)
+      (ns user)
+      (ir.passes.pipeline/lower-ns-to-go "dfpt" (quote dfpt)
         (quote [(deftype Pt3 [px py])
           (defrecord R [px])
           (defn get-px [p] (. p px))

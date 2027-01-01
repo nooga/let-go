@@ -3,6 +3,7 @@
 ;; rest of that string only.
 (ns test.load-string-ns-test
   (:require
+   [ir.passes.pipeline]
    [test :refer :all]))
 
 (def local-value 41)
@@ -23,7 +24,10 @@
   (let [before (ns-name *ns*)]
     (is (= 'load-string-ns-other
            (load-string "(in-ns 'load-string-ns-other) (clojure.core/ns-name clojure.core/*ns*)")))
-    (is (= before (ns-name *ns*)))))
+    (is (= before (ns-name *ns*)))
+    (binding [*ns* *ns*]
+      (load-string "(in-ns 'load-string-ns-other)")
+      (is (= before (ns-name *ns*))))))
 
 ;; A thread binding of *ns* is the caller's to keep: load-string restores the
 ;; namespace it changed without writing the bound value into the root. A future
@@ -35,3 +39,151 @@
       (load-string "1")
       (is (= 'load-string-ns-bound (ns-name *ns*))))
     (is (= root-before (ns-name @(future *ns*))))))
+
+(deftest eval-leaves-the-root-namespace-under-a-binding
+  (let [root-before (ns-name @(future *ns*))]
+    (binding [*ns* (create-ns 'load-string-ns-bound)]
+      (eval 1))
+    (is (= root-before (ns-name @(future *ns*))))))
+
+;; The compiler resolves the names of an ns form before the form has run. The
+;; caller has them only while that form is compiled.
+(defn- in-caller [form]
+  (binding [*ns* (the-ns 'load-string-ns-caller)] (eval form)))
+
+(defn- caller-names []
+  [(get (ns-aliases 'load-string-ns-caller) 's) (contains? (ns-aliases 'load-string-ns-caller) 't)
+   (in-caller '(reverse [1 2])) (in-caller '(resolve 'postwalk))])
+
+(def unchanged [(the-ns 'clojure.string) false '(2 1) nil])
+
+(deftest an-ns-form-leaves-the-callers-names
+  (binding [*ns* (create-ns 'load-string-ns-caller)]
+    (alias 's 'clojure.string)
+    (eval '(defmacro cons-do [& body] (cons 'do body)))
+    (eval '(defn helper [] :helped)))
+  (let [ns-form '(ns load-string-ns-other
+                   (:require [clojure.set :as s] [clojure.set :as t]
+                             [clojure.string :refer :all] clojure.walk))
+        uses    '[(s/union #{1}) (t/union #{1}) (reverse "ab")]]
+    (testing "the rest of the form can use them"
+      (doseq [form [(list 'do ns-form uses)
+                    (cons 'do (map identity [ns-form uses]))
+                    (list 'cons-do ns-form uses)
+                    (read-code-string (str "^:foo (do " (pr-str ns-form) (pr-str uses) ")"))
+                    (list 'when true ns-form uses)
+                    (list 'do '(ns load-string-ns-first (:require [clojure.walk :as s])) ns-form uses)]]
+        (is (= [#{1} #{1} "ba"] (in-caller form) @(future (in-caller form))))
+        (is (= unchanged (caller-names)))))
+    (testing "after an error or a panic in the compiler"
+      (doseq [bad ['(missing) '(var)]]
+        (is (= :threw (try (in-caller (list 'do ns-form bad)) (catch _ :threw))))
+        (is (= unchanged (caller-names)))))
+    (testing "in a form that never runs"
+      (is (= :helped (in-caller (list 'do (list 'fn [] ns-form) '(helper)))))
+      (is (= :helped (in-caller (list 'let [] ns-form '(helper)))))
+      (is (= unchanged (caller-names))))
+    (testing "in a loaded string"
+      (binding [*ns* (the-ns 'load-string-ns-caller)]
+        (is (= [#{1} #{1} "ba"] (load-string (str (pr-str ns-form) (pr-str uses))))))
+      (is (= unchanged (caller-names)))
+      (is (= (the-ns 'clojure.set) (get (ns-aliases 'load-string-ns-other) 's))))))
+
+(deftest an-expander-can-compile-and-alias-inside-the-form
+  (binding [*ns* (create-ns 'load-string-ns-outer)]
+    (alias 's 'clojure.string)
+    (eval '(defmacro inner []
+             (binding [*ns* (the-ns 'load-string-ns-outer)]
+               (eval '(do (ns load-string-ns-inner-form (:require [clojure.walk :as s])) s/postwalk)))
+             (binding [*ns* (the-ns 'load-string-ns-outer)]
+               (alias 'kept 'clojure.walk))
+             nil))
+    (is (= #{1} (eval '(do (ns load-string-ns-outer-form (:require [clojure.set :as s] [clojure.set :as kept]))
+                           (load-string-ns-outer/inner)
+                           (s/union #{1}))))))
+  (is (= [(the-ns 'clojure.string) (the-ns 'clojure.walk)]
+         (map (ns-aliases 'load-string-ns-outer) '[s kept]))))
+
+(deftest a-use-in-a-do-refers-at-once
+  (is (= "ba" (load-string "(ns load-string-ns-use)
+                            (when true (use 'clojure.string) (reverse \"ab\"))"))))
+
+;; A future that binds *ns* compiles, reads and expands the rest of the string
+;; in the namespace the string entered, not in the root's.
+(deftest load-string-in-a-future-stays-in-its-own-namespace
+  (is (= ["A" #{1 2} true '(+ 1 1) '[load-string-ns-worker here]
+          'load-string-ns-worker/helper :load-string-ns-worker/k :string/k]
+         @(future
+            (binding [*ns* *ns*]
+              (load-string "(ns load-string-ns-worker
+                              (:require [clojure.set :refer [union]]))
+                            (require '[clojure.string :as str])
+                            (defn helper [x] (str/upper-case x))
+                            (defmacro twice [x] (list '+ x x))
+                            (defmacro here [] (list 'quote [(ns-name *ns*) (first &form)]))
+                            [(helper \"a\") (union #{1} #{2}) (some? (resolve 'helper))
+                             (macroexpand '(twice 1)) (here) `helper ::k ::str/k]")))))
+  (is (some? (ns-resolve 'load-string-ns-worker 'helper)))
+  (is (nil? (ns-resolve 'test.load-string-ns-test 'helper))))
+
+;; Compiling an in-ns leaves a binding of *ns* alone. The binding moves when it
+;; runs.
+(deftest compiling-an-in-ns-leaves-the-callers-binding
+  (let [here  (ns-name *ns*)
+        inner "(binding [*ns* *ns*] (in-ns 'load-string-ns-inner) 1)"
+        run   (fn []
+                (binding [*ns* (the-ns here)]
+                  [(load-string (str inner " (ns-name *ns*)"))
+                   (load-string (str "(eval '" inner ") (ns-name *ns*)"))
+                   (do (eval '[(fn [] (do (in-ns 'load-string-ns-inner)))
+                               (fn [] (do (in-ns 'load-string-ns-other)))])
+                       (ns-name *ns*))
+                   (do (try (eval '[(fn [] (do (in-ns 'load-string-ns-inner))) (missing)])
+                            (catch _ nil))
+                       (ns-name *ns*))
+                   ;; (var) panics in the compiler
+                   (do (try (eval '(do (in-ns 'load-string-ns-inner) (var)))
+                            (catch _ nil))
+                       (ns-name *ns*))]))]
+    (is (= (repeat 5 here) (run)))
+    (is (= (repeat 5 here) @(future (run))))))
+
+(deftest eval-in-a-future-enters-the-namespace-of-a-do
+  @(future (binding [*ns* *ns*]
+             (load-string "(eval '(do (in-ns 'load-string-ns-do) (def x 1)))
+                           (clojure.core/eval '(do (when true (in-ns 'load-string-ns-when)) (def x 1)))")))
+  (is (some? (ns-resolve 'load-string-ns-do 'x)))
+  (is (some? (ns-resolve 'load-string-ns-when 'x)))
+  (is (= 'load-string-ns-when
+         (load-string "(when true (in-ns 'load-string-ns-when))
+                       (clojure.core/ns-name clojure.core/*ns*)"))))
+
+;; An expander can enter a namespace for the code after it.
+(deftest an-expander-in-a-future-can-enter-a-namespace
+  (let [code "(defmacro enter [] (in-ns 'load-string-ns-entered) nil)
+              (enter)
+              (clojure.core/ns-name clojure.core/*ns*)"]
+    (is (= 'load-string-ns-entered
+           @(future (load-string code))
+           @(future (binding [*ns* *ns*] (load-string code)))))))
+
+(deftest reading-a-string-uses-the-bound-namespace
+  (is (= (repeat 4 [:load-string-ns-reader/k :string/k])
+         @(future
+            (binding [*ns* (create-ns 'load-string-ns-reader)]
+              (alias 's 'clojure.string)
+              [[(read-string "::k") (read-string "::s/k")]
+               (read-all-string "::k ::s/k")
+               [(read-code-string "::k") (read-code-string "::s/k")]
+               (read-all-code-string "::k ::s/k")])))))
+
+(deftest ir-compiled-defns-in-a-future-use-the-bound-namespace
+  (is (= 7 (binding [*ir-compile* true *ir-compile-strict* true]
+             @(future
+                (binding [*ns* *ns*]
+                  (load-string "(ns load-string-ns-ir)
+                                (def k 3)
+                                (defn a [x] (+ x k))
+                                (defn b [x] (a x))
+                                (b 4)"))))))
+  (is (nil? (ns-resolve 'test.load-string-ns-test 'a))))

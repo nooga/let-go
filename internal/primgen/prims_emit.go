@@ -255,6 +255,9 @@ func generateAdapter(spec *primSpec, pkgAliasMap map[string]string, targetPkgPat
 				fmt.Fprintf(&b, "a%d", i)
 			}
 		}
+		if spec.Variadic {
+			fmt.Fprintf(&b, ", vs[%d:]...", len(spec.ParamSpecs))
+		}
 		b.WriteString(")\n")
 
 		// Handle error if needed

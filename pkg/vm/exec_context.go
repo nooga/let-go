@@ -193,6 +193,7 @@ func (ec *ExecContext) setBinding(v *Var, val Value) bool {
 func (ec *ExecContext) PushBinding(v *Var, val Value) { ec.pushBinding(v, val) }
 func (ec *ExecContext) PopBinding(v *Var)             { ec.popBinding(v) }
 func (ec *ExecContext) Deref(v *Var) Value            { return ec.deref(v) }
+func (ec *ExecContext) HasBinding(v *Var) bool        { return ec.hasBinding(v) }
 
 // SetBinding mutates v's top dynamic binding in this context (thread-local
 // set!), returning false if v has no active binding here so the caller can fall

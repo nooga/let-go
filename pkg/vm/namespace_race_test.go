@@ -46,9 +46,16 @@ func TestNamespaceConcurrentAccess(t *testing.T) {
 					other.Def("x", Int(1))
 					host.Alias(Symbol("a"+strconv.Itoa(id)+"-"+strconv.Itoa(i)), other)
 					host.ReferList(other, []Symbol{Symbol("x")})
+					aliasBack, referBack := host.LendAlias("lent", other), host.LendRefer(target, "", true)
+					host.Lookup("lent/x")
+					aliasBack()
+					referBack()
 				}
 			}
 		}(w)
 	}
 	wg.Wait()
+	if host.ResolveAlias("lent") != nil || host.Lookup("shared-0") == NIL {
+		t.Fatal("a lent alias or refer did not go back")
+	}
 }

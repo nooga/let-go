@@ -152,6 +152,8 @@ func (r *NSResolver) loadSource(sourceName string, reader io.Reader, recordChunk
 	// CurrentNS poisoning later compiles. Deferring makes restoration
 	// unconditional.
 	defer r.ctx.SetCurrentNS(ons)
+	// With *ns* bound that restores the binding. ChildForLoad also moves the root.
+	defer rt.CurrentNS.SetRoot(rt.CurrentNS.Root())
 	// Compile the dependency with a throwaway namespace as the initial
 	// CurrentNS — NOT the requiring namespace (ons). CurrentNS is a process-wide
 	// var, and the alias/refer simulations run against whatever it points at; if
