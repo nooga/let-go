@@ -8,6 +8,7 @@ package vm
 import (
 	"fmt"
 	"reflect"
+	"unsafe"
 )
 
 // ValueType represents a type of a Value
@@ -22,6 +23,31 @@ type Value interface {
 	fmt.Stringer
 	Type() ValueType
 	Unbox() any
+}
+
+// Identical implements the identity comparison shared by identical? and
+// compare-and-set!. Slice-backed vectors must share the entire slice header.
+func Identical(a, b Value) bool {
+	switch left := a.(type) {
+	case nil, *Nil, Int, Float, Boolean, String, Char, Keyword, Symbol:
+		return a == b
+	case ArrayVector:
+		right, ok := b.(ArrayVector)
+		return ok && len(left) == len(right) && cap(left) == cap(right) &&
+			unsafe.SliceData(left) == unsafe.SliceData(right)
+	case PersistentVector:
+		right, ok := b.(PersistentVector)
+		return ok && left.SameIdentity(right)
+	case Map, Set:
+		return reflect.TypeOf(a) == reflect.TypeOf(b) &&
+			reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer()
+	}
+	av := reflect.ValueOf(a)
+	if av.Kind() == reflect.Pointer {
+		return a == b
+	}
+	// Structs and arrays can contain interfaces holding uncomparable values.
+	return av.Comparable() && reflect.ValueOf(b).Comparable() && a == b
 }
 
 // IMeta is implemented by values that support metadata.

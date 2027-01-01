@@ -6,6 +6,7 @@
 package compiler
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -45,5 +46,66 @@ func TestCompareAndSet(t *testing.T) {
                           [(compare-and-set! a nil 5) (deref a)
                            (compare-and-set! a nil 9) (deref a)])`); v.String() != "[true 5 false 5]" {
 		t.Fatalf("nil-old: want [true 5 false 5], got %v", v)
+	}
+}
+
+func TestCompareAndSetCollections(t *testing.T) {
+	for _, makeValue := range []string{
+		"(vector 1 2)",
+		"(reduce conj [] (range 40))",
+		"(hash-map :a 1)",
+		"(hash-set 1 2)",
+	} {
+		t.Run(makeValue, func(t *testing.T) {
+			v := runCAS(t, fmt.Sprintf(`(let [make-value (fn [] %s)
+                                            snapshot (make-value)
+                                            a (atom snapshot)]
+                                        [(compare-and-set! a (make-value) :wrong)
+                                         (compare-and-set! a snapshot :ok)
+                                         @a])`, makeValue))
+			if v.String() != "[false true :ok]" {
+				t.Fatalf("want [false true :ok], got %v", v)
+			}
+		})
+	}
+}
+
+func TestSwapValsRetry(t *testing.T) {
+	v := runCAS(t, `(let [a (atom 0) once (atom true)]
+                     (swap-vals! a (fn [x]
+                                     (when (compare-and-set! once true false)
+                                       (reset! a 10))
+                                     (inc x))))`)
+	if v.String() != "[10 11]" {
+		t.Fatalf("want [10 11], got %v", v)
+	}
+}
+
+func TestSwapValsConcurrentPairs(t *testing.T) {
+	// Pause the first update until a second one has committed.
+	v := runCAS(t, `(let [a (atom 0) started (promise) resume (promise)
+                         f (future (swap-vals! a (fn [x]
+                                                  (when (zero? x)
+                                                    (deliver started true)
+                                                    (deref resume 2000 nil))
+                                                  (inc x))))]
+                     (when (deref started 2000 nil)
+                       (let [pair (swap-vals! a inc)]
+                         (deliver resume true)
+                         [pair (deref f 2000 nil)])))`)
+	if v.String() != "[[0 1] [1 2]]" {
+		t.Fatalf("want [[0 1] [1 2]], got %v", v)
+	}
+}
+
+func TestResetValsAfterValidation(t *testing.T) {
+	v := runCAS(t, `(let [ref (atom nil)
+                         a (atom 0 :validator (fn [x]
+                                                (when (= x 11) (reset! @ref 10))
+                                                true))]
+                     (reset! ref a)
+                     (reset-vals! a 11))`)
+	if v.String() != "[10 11]" {
+		t.Fatalf("want [10 11], got %v", v)
 	}
 }
