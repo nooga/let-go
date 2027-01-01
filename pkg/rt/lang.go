@@ -2238,8 +2238,14 @@ func installLangNS() {
 			}
 		}
 		for i := 1; i < len(vs); i++ {
-			if conjTakesEntries(seq) && !canConjMapEntry(vs[i]) {
-				return vm.NIL, fmt.Errorf("conj expected map entry")
+			if conjTakesEntries(seq) {
+				// Clojure's conj of nil onto a map returns the map.
+				if vs[i] == vm.NIL {
+					continue
+				}
+				if !canConjMapEntry(vs[i]) {
+					return vm.NIL, fmt.Errorf("conj expected map entry")
+				}
 			}
 			seq = seq.Conj(vs[i])
 		}
