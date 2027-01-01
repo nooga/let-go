@@ -454,7 +454,7 @@ endif
 # rather than this target, so adding the second linter here costs CI nothing.
 lint: lint-go lint-comments
 
-.PHONY: lint-go lint-comments
+.PHONY: lint lint-go lint-comments
 
 # `run` drops formatter findings in paths the linters exclude, test files
 # included, so formatting is checked separately with `fmt --diff`, which honors
