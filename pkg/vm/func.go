@@ -77,22 +77,83 @@ func (l *Func) Unbox() any {
 	})
 }
 
+// unboxCallback returns a setter that points a Go func variable at invoke.
+//
+// A failed call returns its error through a trailing error result, with the
+// other results zeroed. Without an error result it panics, which an enclosing
+// let-go native call turns back into an error.
 func unboxCallback(invoke func([]Value) (Value, error)) func(any) {
 	return func(fptr any) {
-		fn := reflect.ValueOf(fptr).Elem()
-		typ := fn.Type()
-		fn.Set(reflect.MakeFunc(typ, func(in []reflect.Value) []reflect.Value {
-			args := make([]Value, len(in))
-			for i := range in {
-				args[i], _ = BoxValue(in[i]) // error not propagatable through reflect proxy
-			}
-			out, _ := invoke(args) // error not propagatable through reflect proxy
-			if typ.NumOut() == 0 {
-				return nil
-			}
-			return []reflect.Value{reflect.ValueOf(out.Unbox())}
-		}))
+		setCallback(reflect.ValueOf(fptr).Elem(), invoke)
 	}
+}
+
+func setCallback(target reflect.Value, invoke func([]Value) (Value, error)) {
+	typ := target.Type()
+	target.Set(reflect.MakeFunc(typ, func(in []reflect.Value) []reflect.Value {
+		args := make([]Value, len(in))
+		for i := range in {
+			args[i], _ = BoxValue(in[i])
+		}
+		out, err := invokeCallback(invoke, args)
+		results := make([]reflect.Value, typ.NumOut())
+		for i := range results {
+			results[i] = reflect.Zero(typ.Out(i))
+		}
+		errSlot := len(results) - 1
+		if errSlot >= 0 && typ.Out(errSlot) != reflect.TypeFor[error]() {
+			errSlot = -1
+		}
+		if err == nil {
+			err = setCallbackResult(results, errSlot, out)
+		}
+		switch {
+		case err == nil:
+		case errSlot >= 0:
+			results[errSlot] = reflect.ValueOf(&err).Elem()
+		default:
+			panic(&thrownPanic{err: err})
+		}
+		return results
+	}))
+}
+
+func invokeCallback(invoke func([]Value) (Value, error), args []Value) (out Value, err error) {
+	defer RecoverPanic(&err)
+	return invoke(args)
+}
+
+// setCallbackResult stores out in the callback's single non-error result. With
+// no such result, out is dropped unless it is itself an error for the error slot.
+func setCallbackResult(results []reflect.Value, errSlot int, out Value) error {
+	values := len(results)
+	if errSlot >= 0 {
+		values--
+	}
+	raw := out.Unbox()
+	switch values {
+	case 0:
+		if err, ok := raw.(error); ok && errSlot >= 0 {
+			return err
+		}
+		return nil
+	case 1:
+	default:
+		return fmt.Errorf("callback with %d non-error results is not supported", values)
+	}
+	want := results[0].Type()
+	if raw == nil {
+		switch want.Kind() {
+		case reflect.Interface, reflect.Pointer, reflect.Slice, reflect.Map, reflect.Func, reflect.Chan:
+			return nil
+		}
+	} else if rv := reflect.ValueOf(raw); rv.Type().AssignableTo(want) {
+		// MakeFunc requires the declared type, not just an assignable one.
+		results[0] = reflect.New(want).Elem()
+		results[0].Set(rv)
+		return nil
+	}
+	return fmt.Errorf("callback returned %s, want %s", out.Type().Name(), want)
 }
 
 func (l *Func) Arity() int {
