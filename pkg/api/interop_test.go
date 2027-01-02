@@ -309,3 +309,102 @@ func TestUnboxCallbackWithoutResult(t *testing.T) {
 		assert.Equal(t, 42, withResult(), code)
 	}
 }
+
+func TestUnboxCallbackErrors(t *testing.T) {
+	c, err := api.NewLetGo("interop")
+	assert.NoError(t, err)
+	unbox := func(code string, fptr any) {
+		v, err := c.Run(code)
+		assert.NoError(t, err)
+		v.Unbox().(func(any))(fptr)
+	}
+
+	var void func()
+	var boolean func() bool
+	var failing func() error
+	var pair func() (int, error)
+	for _, code := range []string{
+		`(fn [] (throw (ex-info "boom" {})))`,
+		`(let [m "boom"] (fn [] (throw (ex-info m {}))))`,
+		`(fn ([] (throw (ex-info "boom" {}))) ([_] nil))`,
+	} {
+		unbox(code, &failing)
+		assert.ErrorContains(t, failing(), "boom")
+		unbox(code, &pair)
+		n, err := pair()
+		assert.Zero(t, n)
+		assert.ErrorContains(t, err, "boom")
+		unbox(code, &void)
+		assert.PanicsWithError(t, failing().Error(), void)
+		unbox(code, &boolean)
+		assert.PanicsWithError(t, failing().Error(), func() { boolean() })
+	}
+
+	unbox("(fn [] nil)", &boolean)
+	assert.PanicsWithError(t, "callback returned nil, want bool", func() { boolean() })
+	unbox("(fn [] 1)", &boolean)
+	assert.PanicsWithError(t, "callback returned let-go.lang.Int, want bool", func() { boolean() })
+
+	unbox("(fn [] nil)", &failing)
+	assert.NoError(t, failing())
+	unbox("(fn [] 42)", &pair)
+	n, err := pair()
+	assert.NoError(t, err)
+	assert.Equal(t, 42, n)
+	var anything func() any
+	unbox("(fn [] nil)", &anything)
+	assert.Nil(t, anything())
+}
+
+func TestUnboxCallbackConversionErrors(t *testing.T) {
+	c, err := api.NewLetGo("interop")
+	assert.NoError(t, err)
+	unbox := func(code string, fptr any) {
+		v, err := c.Run(code)
+		assert.NoError(t, err)
+		v.Unbox().(func(any))(fptr)
+	}
+
+	lazy := `(fn [] (map (fn [_] (throw (ex-info "lazy boom" {}))) [1]))`
+	var void func()
+	unbox(lazy, &void)
+	assert.NotPanics(t, void, "an unused result stays unrealized")
+	var pair func() (any, error)
+	unbox(lazy, &pair)
+	v, err := pair()
+	assert.Nil(t, v)
+	assert.ErrorContains(t, err, "lazy boom")
+
+	var failing func() error
+	unbox(`(fn [] (ex-info "returned" {}))`, &failing)
+	assert.EqualError(t, failing(), "returned")
+
+	type name string
+	var named func(name) error
+	unbox("(fn [_] nil)", &named)
+	assert.Error(t, named("x"))
+	var array func([1]int) error
+	unbox("(fn [_] nil)", &array)
+	assert.Error(t, array([1]int{1}))
+
+	var two func() (int, int)
+	assert.PanicsWithError(t, "callback type func() (int, int) has more than one non-error result", func() {
+		unbox("(fn [] 1)", &two)
+	})
+	assert.Nil(t, two)
+}
+
+func TestUnboxCallbackErrorReachesNativeCaller(t *testing.T) {
+	c, err := api.NewLetGo("interop")
+	assert.NoError(t, err)
+	assert.NoError(t, c.Def("call-void", func(fn vm.Value) {
+		var callback func()
+		fn.Unbox().(func(any))(&callback)
+		callback()
+	}))
+	_, err = c.Run(`(call-void (fn [] (throw (ex-info "boom" {}))))`)
+	assert.ErrorContains(t, err, "boom")
+	v, err := c.Run(`(try (call-void (fn [] (throw (ex-info "boom" {})))) (catch e (ex-message e)))`)
+	assert.NoError(t, err)
+	assert.Equal(t, vm.String("boom"), v)
+}

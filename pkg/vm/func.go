@@ -77,22 +77,83 @@ func (l *Func) Unbox() any {
 	})
 }
 
+// unboxCallback returns a setter that points a Go func variable at invoke.
+//
+// A failed call returns its error through a trailing error result, with any
+// other result zeroed. Without an error result it panics, which an enclosing
+// let-go native call turns back into an error. The setter itself panics if the
+// signature has more than one non-error result.
 func unboxCallback(invoke func([]Value) (Value, error)) func(any) {
 	return func(fptr any) {
-		fn := reflect.ValueOf(fptr).Elem()
-		typ := fn.Type()
-		fn.Set(reflect.MakeFunc(typ, func(in []reflect.Value) []reflect.Value {
-			args := make([]Value, len(in))
-			for i := range in {
-				args[i], _ = BoxValue(in[i]) // error not propagatable through reflect proxy
+		if err := setCallback(reflect.ValueOf(fptr).Elem(), invoke); err != nil {
+			panic(&thrownPanic{err: err})
+		}
+	}
+}
+
+func setCallback(target reflect.Value, invoke func([]Value) (Value, error)) error {
+	typ := target.Type()
+	values := typ.NumOut()
+	hasError := values > 0 && typ.Out(values-1) == reflect.TypeFor[error]()
+	if hasError {
+		values--
+	}
+	if values > 1 {
+		return fmt.Errorf("callback type %s has more than one non-error result", typ)
+	}
+
+	// Boxing and unboxing can panic too: unboxing a lazy seq realizes it.
+	call := func(in, results []reflect.Value) (err error) {
+		defer RecoverPanic(&err)
+		args := make([]Value, len(in))
+		for i := range in {
+			if args[i], err = BoxValue(in[i]); err != nil {
+				return err
 			}
-			out, _ := invoke(args) // error not propagatable through reflect proxy
-			if typ.NumOut() == 0 {
+		}
+		out, err := invoke(args)
+		if err != nil || len(results) == 0 {
+			return err
+		}
+		raw := out.Unbox()
+		if values == 0 {
+			// A let-go function may return an error value instead of throwing it.
+			err, _ = raw.(error)
+			return err
+		}
+		if raw == nil {
+			if nilable(typ.Out(0)) {
 				return nil
 			}
-			return []reflect.Value{reflect.ValueOf(out.Unbox())}
-		}))
+		} else if rv := reflect.ValueOf(raw); rv.Type().AssignableTo(typ.Out(0)) {
+			results[0] = rv
+			return nil
+		}
+		return fmt.Errorf("callback returned %s, want %s", out.Type().Name(), typ.Out(0))
 	}
+
+	target.Set(reflect.MakeFunc(typ, func(in []reflect.Value) []reflect.Value {
+		results := make([]reflect.Value, typ.NumOut())
+		for i := range results {
+			results[i] = reflect.Zero(typ.Out(i))
+		}
+		if err := call(in, results); err != nil {
+			if !hasError {
+				panic(&thrownPanic{err: err})
+			}
+			results[values] = reflect.ValueOf(err)
+		}
+		return results
+	}))
+	return nil
+}
+
+func nilable(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Interface, reflect.Pointer, reflect.Slice, reflect.Map, reflect.Func, reflect.Chan:
+		return true
+	}
+	return false
 }
 
 func (l *Func) Arity() int {

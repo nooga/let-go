@@ -173,6 +173,9 @@ type thrownPanic struct {
 	err error
 }
 
+// Error makes an unrecovered thrownPanic print its cause instead of a pointer.
+func (p *thrownPanic) Error() string { return p.err.Error() }
+
 // GoPanicError wraps an unexpected Go panic (one that is NOT a let-go thrown
 // error) together with the Go stack captured at the recover site. Native-fn
 // crashes — e.g. a `syscall/js: Value.Int on undefined` under WASM, or a nil
